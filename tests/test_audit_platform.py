@@ -353,6 +353,20 @@ class PlatformAuditTests(unittest.TestCase):
             pg_db.close()
             self.assertTrue(created_connections[0].closed)
 
+    def test_docker_packaging_excludes_dot_venv_and_installs_cjk_report_font(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        dockerignore_lines = {
+            line.strip().rstrip("/")
+            for line in (repo_root / ".dockerignore").read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        }
+        self.assertIn(".venv", dockerignore_lines)
+        self.assertIn(".agents", dockerignore_lines)
+        self.assertIn(".codex", dockerignore_lines)
+
+        dockerfile_text = (repo_root / "Dockerfile").read_text(encoding="utf-8")
+        self.assertRegex(dockerfile_text, r"fonts-(wqy-zenhei|noto-cjk)")
+
 
 if __name__ == "__main__":
     unittest.main()

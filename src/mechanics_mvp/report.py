@@ -491,6 +491,7 @@ def _register_report_fonts() -> tuple[str, str]:
         (Path("C:/Windows/Fonts/Deng.ttf"), Path("C:/Windows/Fonts/Dengb.ttf")),
         (Path("C:/Windows/Fonts/msyh.ttc"), Path("C:/Windows/Fonts/msyhbd.ttc")),
         (Path("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"), None),
+        (Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"), None),
         (Path("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"), None),
         (Path("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"), None),
     ]

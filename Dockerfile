@@ -8,6 +8,10 @@ WORKDIR /app
 ARG GIT_COMMIT=unknown
 ARG GIT_DIRTY=unknown
 
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends fonts-wqy-zenhei \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt ./
 RUN pip install \
     --default-timeout=300 \

@@ -1,6 +1,13 @@
 .git/
+.agents/
+.codex/
 build/
+.venv/
 venv/
+*.egg-info/
+.coverage
+htmlcov/
+coverage/
 __pycache__/
 *.pyc
 *.pyo
