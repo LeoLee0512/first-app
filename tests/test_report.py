@@ -218,6 +218,39 @@ class ReportTests(unittest.TestCase):
         self.assertIn("约束 ux/uy 沿支座轴", text)
         self.assertIn("30° 斜支座，Fx/Fy 为全局分量", text)
 
+    def test_report_images_reject_oversized_dimensions_corrupt_chunks_and_decompression_bombs(self):
+        import base64
+        from unittest.mock import patch
+        from PIL import Image
+
+        project = sample_project()
+        result = solve_with_backend(project)
+
+        def png_data_url(width: int, height: int) -> str:
+            buf = BytesIO()
+            Image.new("RGB", (width, height), (30, 60, 90)).save(buf, format="PNG")
+            return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+        valid_pdf = build_report_pdf(project, result, images={"model": png_data_url(64, 48)})
+        valid_pages = len(PdfReader(BytesIO(valid_pdf)).pages)
+
+        oversized_pdf = build_report_pdf(project, result, images={"model": png_data_url(4097, 16)})
+        oversized_pages = len(PdfReader(BytesIO(oversized_pdf)).pages)
+        self.assertLess(oversized_pages, valid_pages)
+
+        with patch("mechanics_mvp.report.Image.open", side_effect=Image.DecompressionBombError("bomb")):
+            bomb_pdf = build_report_pdf(project, result, images={"model": png_data_url(32, 32)})
+        self.assertEqual(len(PdfReader(BytesIO(bomb_pdf)).pages), oversized_pages)
+
+        with patch("mechanics_mvp.report.Image.open", side_effect=SyntaxError("corrupt png chunk")):
+            corrupt_pdf = build_report_pdf(project, result, images={"model": png_data_url(32, 32)})
+        self.assertEqual(len(PdfReader(BytesIO(corrupt_pdf)).pages), oversized_pages)
+
+    def test_dynamics_report_rejects_excessive_line_count(self):
+        too_many_lines = "\n".join(f"第 {i} 行" for i in range(4005))
+        with self.assertRaisesRegex(ValueError, "lines|行数"):
+            dynamics_report_payload({"report_text": too_many_lines})
+
 
 if __name__ == "__main__":
     unittest.main()

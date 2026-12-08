@@ -63,6 +63,7 @@ STARTED_AT = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+
 # Report requests carry two JPEG canvas snapshots as data URLs, which stay far
 # below this; anything larger is rejected before the body is read.
 SOLVER_BODY_LIMIT = 16 * 1024 * 1024
+MAX_DYNAMICS_REPORT_LINES = 4000
 MANUAL_FILENAME = "computational-mechanics-solver-v1.5.1-manual.pdf"
 MANUAL_DOWNLOAD_PATH = f"/downloads/{MANUAL_FILENAME}"
 MANUAL_FILE = WEB_ROOT / "downloads" / MANUAL_FILENAME
@@ -166,6 +167,8 @@ def dynamics_report_payload(raw: dict[str, Any]) -> bytes:
         raise ValueError("Dynamics report text is empty.")
     if len(text) > 200_000:
         raise ValueError("Dynamics report text is too large.")
+    if len(text.splitlines()) > MAX_DYNAMICS_REPORT_LINES:
+        raise ValueError("Dynamics report text has too many lines.")
     return build_text_report_pdf(text, images=raw.get("report_images", {}), title="动力学计算书")
 
 

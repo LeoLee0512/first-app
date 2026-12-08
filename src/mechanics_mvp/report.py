@@ -6,18 +6,19 @@ import base64
 import binascii
 import math
 import re
+import struct
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape
 
+from PIL import Image, UnidentifiedImageError
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
-from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfbase.ttfonts import TTFont
@@ -80,6 +81,8 @@ REPORT_SECTION_HEADINGS = {
 }
 
 _REPORT_FONT_NAMES: tuple[str, str] | None = None
+MAX_REPORT_IMAGE_BYTES = 4 * 1024 * 1024
+MAX_REPORT_IMAGE_DIMENSION = 4096
 
 
 def build_report_text(project: Project, result: AnalysisResult, *, options: list[str] | None = None) -> str:
@@ -316,10 +319,8 @@ def build_text_report_pdf(
         pageCompression=1,
     )
     story = _report_story(text, styles)
-    for image_title, data in _report_images(images):
+    for image_title, data, width, height in _report_images(images):
         story.extend([PageBreak(), Paragraph(escape(image_title), styles["heading"]), Spacer(1, 4 * mm)])
-        reader = ImageReader(BytesIO(data))
-        width, height = reader.getSize()
         scale = min((A4[0] - 40 * mm) / width, (A4[1] - 62 * mm) / height)
         story.append(ReportImage(BytesIO(data), width=width * scale, height=height * scale))
         story.append(Spacer(1, 3 * mm))
@@ -843,22 +844,41 @@ def _fmt(value: Any) -> str:
     return f"{numeric:.6f}".rstrip("0").rstrip(".")
 
 
-def _report_images(images: dict[str, Any] | None) -> list[tuple[str, bytes]]:
+def _report_images(images: dict[str, Any] | None) -> list[tuple[str, bytes, int, int]]:
     if not isinstance(images, dict):
         return []
-    result: list[tuple[str, bytes]] = []
+    allowed_formats = {"image/jpeg": "JPEG", "image/png": "PNG"}
+    result: list[tuple[str, bytes, int, int]] = []
     for key, title in (("model", "模型视图"), ("diagrams", "所选结果图")):
         data_url = images.get(key)
         if not data_url:
             continue
         try:
             mime_type, data = _decode_data_url(str(data_url))
-            if mime_type in {"image/jpeg", "image/png"}:
-                width, height = ImageReader(BytesIO(data)).getSize()
-                if width <= 0 or height <= 0:
-                    raise ValueError("Invalid image dimensions")
-                result.append((title, data))
-        except (ValueError, OSError, binascii.Error):
+            expected_format = allowed_formats.get(mime_type)
+            if expected_format is None or len(data) > MAX_REPORT_IMAGE_BYTES:
+                continue
+            with Image.open(BytesIO(data)) as image:
+                width, height = image.size
+                if (
+                    image.format != expected_format
+                    or width <= 0
+                    or height <= 0
+                    or max(width, height) > MAX_REPORT_IMAGE_DIMENSION
+                ):
+                    continue
+                image.verify()
+            result.append((title, data, width, height))
+        except (
+            ValueError,
+            OSError,
+            binascii.Error,
+            UnidentifiedImageError,
+            Image.DecompressionBombError,
+            SyntaxError,
+            EOFError,
+            struct.error,
+        ):
             continue
     return result
 
