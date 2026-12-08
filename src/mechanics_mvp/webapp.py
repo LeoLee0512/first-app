@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import importlib.util
 import ipaddress
 import json
+import logging
 import mimetypes
 import os
 import platform
+import socket
 import struct
 import subprocess
 import threading
@@ -67,6 +70,7 @@ MAX_DYNAMICS_REPORT_LINES = 4000
 MANUAL_FILENAME = "computational-mechanics-solver-v1.5.1-manual.pdf"
 MANUAL_DOWNLOAD_PATH = f"/downloads/{MANUAL_FILENAME}"
 MANUAL_FILE = WEB_ROOT / "downloads" / MANUAL_FILENAME
+logger = logging.getLogger(__name__)
 
 
 class RequestBodyError(ValueError):
@@ -77,8 +81,8 @@ class RequestBodyError(ValueError):
         self.status = status
 
 
-def _git_short_commit() -> str:
-    configured_commit = os.environ.get("MECHANICS_GIT_COMMIT", "").strip()
+@functools.lru_cache(maxsize=8)
+def _cached_git_short_commit(configured_commit: str) -> str:
     if configured_commit:
         if 7 <= len(configured_commit) <= 40 and all(character in "0123456789abcdefABCDEF" for character in configured_commit):
             return configured_commit.lower()
@@ -98,8 +102,15 @@ def _git_short_commit() -> str:
     return commit if completed.returncode == 0 and commit else "unknown"
 
 
-def _git_is_dirty() -> bool | None:
-    configured_dirty = os.environ.get("MECHANICS_GIT_DIRTY")
+def _git_short_commit() -> str:
+    return _cached_git_short_commit(os.environ.get("MECHANICS_GIT_COMMIT", "").strip())
+
+
+_git_short_commit.cache_clear = _cached_git_short_commit.cache_clear  # type: ignore[attr-defined]
+
+
+@functools.lru_cache(maxsize=8)
+def _cached_git_is_dirty(configured_dirty: str | None) -> bool | None:
     if configured_dirty is not None:
         normalized = configured_dirty.strip().lower()
         if normalized in {"0", "false", "no", "off"}:
@@ -119,6 +130,13 @@ def _git_is_dirty() -> bool | None:
     except (OSError, subprocess.SubprocessError):
         return None
     return bool(completed.stdout.strip()) if completed.returncode == 0 else None
+
+
+def _git_is_dirty() -> bool | None:
+    return _cached_git_is_dirty(os.environ.get("MECHANICS_GIT_DIRTY"))
+
+
+_git_is_dirty.cache_clear = _cached_git_is_dirty.cache_clear  # type: ignore[attr-defined]
 
 
 def runtime_version_payload() -> dict[str, str | bool | None]:
@@ -179,9 +197,49 @@ def _text_field(payload: dict, key: str) -> str:
     return value
 
 
+class MechanicsHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 64
+    max_concurrent_requests = 32
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._request_slots = threading.BoundedSemaphore(self.max_concurrent_requests)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._request_slots.acquire(blocking=False):
+            self.close_request(request)
+            return
+        thread = threading.Thread(
+            target=self._process_request_guarded,
+            args=(request, client_address),
+            daemon=self.daemon_threads,
+        )
+        try:
+            thread.start()
+        except Exception:
+            self._request_slots.release()
+            self.close_request(request)
+            raise
+
+    def _process_request_guarded(self, request: Any, client_address: Any) -> None:
+        try:
+            self.process_request_thread(request, client_address)
+        finally:
+            self._request_slots.release()
+
+
 class MechanicsWebHandler(BaseHTTPRequestHandler):
     server_version = f"MechanicsMVP/{APPLICATION_VERSION}"
+    timeout = 30
     solve_slots = threading.BoundedSemaphore(2)
+
+    def do_HEAD(self) -> None:
+        self._head_only = True
+        try:
+            self.do_GET()
+        finally:
+            self._head_only = False
 
     def do_GET(self) -> None:
         request_path = urlsplit(self.path).path
@@ -202,7 +260,7 @@ class MechanicsWebHandler(BaseHTTPRequestHandler):
             return
 
         if request_path.startswith("/downloads/"):
-            self.send_error(404, "Not found")
+            self._send_not_found()
             return
 
         if request_path in ("", "/"):
@@ -213,7 +271,7 @@ class MechanicsWebHandler(BaseHTTPRequestHandler):
             self._serve_static(request_path.removeprefix("/static/"))
             return
 
-        self.send_error(404, "Not found")
+        self._send_not_found()
 
     def do_POST(self) -> None:
         request_path = urlsplit(self.path).path
@@ -228,16 +286,10 @@ class MechanicsWebHandler(BaseHTTPRequestHandler):
             return
 
         if request_path not in {"/api/solve", "/api/report", "/api/dynamics-report"}:
-            self.send_error(404, "Not found")
+            self._send_not_found()
             return
 
-        if not self.solve_slots.acquire(blocking=False):
-            self._send_json({"error": "求解服务繁忙，请稍后重试。"}, status=503, headers={"Retry-After": "1"})
-            return
-        try:
-            self._handle_solver_post(request_path)
-        finally:
-            self.solve_slots.release()
+        self._handle_solver_post(request_path)
 
     def _handle_solver_post(self, request_path: str) -> None:
         try:
@@ -254,32 +306,42 @@ class MechanicsWebHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "请求内容必须为 JSON 对象。"}, status=422)
             return
 
+        if not self.solve_slots.acquire(blocking=False):
+            self._send_json({"error": "求解服务繁忙，请稍后重试。"}, status=503, headers={"Retry-After": "1"})
+            return
+        pdf_bytes: bytes | None = None
+        pdf_filename = ""
+        response: dict[str, Any] | None = None
         try:
             if request_path == "/api/dynamics-report":
-                self._send_bytes(
-                    dynamics_report_payload(payload),
-                    content_type="application/pdf",
-                    headers={"Content-Disposition": 'attachment; filename="dynamics-report.pdf"'},
-                )
-                return
-            if request_path == "/api/report":
-                self._send_bytes(
-                    report_project_payload(payload),
-                    content_type="application/pdf",
-                    headers={"Content-Disposition": 'attachment; filename="mechanics-report.pdf"'},
-                )
-                return
-            response = solve_project_payload(payload)
+                pdf_bytes = dynamics_report_payload(payload)
+                pdf_filename = "dynamics-report.pdf"
+            elif request_path == "/api/report":
+                pdf_bytes = report_project_payload(payload)
+                pdf_filename = "mechanics-report.pdf"
+            else:
+                response = solve_project_payload(payload)
         except Exception as exc:  # noqa: BLE001 - user-facing API boundary.
-            self._send_json({"error": str(exc)}, status=422)
+            error_message = str(exc)
+            self._send_json({"error": error_message}, status=422)
             return
+        finally:
+            self.solve_slots.release()
 
-        self._send_json(response)
+        if pdf_bytes is not None:
+            self._send_bytes(
+                pdf_bytes,
+                content_type="application/pdf",
+                headers={"Content-Disposition": f'attachment; filename="{pdf_filename}"'},
+            )
+            return
+        if response is not None:
+            self._send_json(response)
 
     def do_PATCH(self) -> None:
         request_path = urlsplit(self.path).path
         if request_path != "/api/auth/profile":
-            self.send_error(404, "Not found")
+            self._send_not_found()
             return
         self._handle_auth_mutation("PATCH", request_path)
 
@@ -293,6 +355,7 @@ class MechanicsWebHandler(BaseHTTPRequestHandler):
         except AuthError as error:
             self._send_auth_error(error)
         except Exception:  # noqa: BLE001 - do not expose backend details.
+            logger.exception("Unhandled error in GET /api/auth/session")
             self._send_auth_internal_error()
 
     def _handle_auth_mutation(self, method: str, request_path: str) -> None:
@@ -372,10 +435,11 @@ class MechanicsWebHandler(BaseHTTPRequestHandler):
                 self._send_json({"user": public_user_payload(user)})
                 return
 
-            self.send_error(404, "Not found")
+            self._send_not_found()
         except AuthError as error:
             self._send_auth_error(error)
         except Exception:  # noqa: BLE001 - do not expose backend details or secrets.
+            logger.exception("Unhandled error in %s %s", method, request_path)
             self._send_auth_internal_error()
 
     def _serve_avatar(self, encoded_name: str) -> None:
@@ -383,10 +447,10 @@ class MechanicsWebHandler(BaseHTTPRequestHandler):
             name = unquote(encoded_name, errors="strict")
             target = self._auth_service().avatar_file(name)
         except (AuthError, UnicodeError, ValueError):
-            self.send_error(404, "Not found")
+            self._send_not_found()
             return
         if not target.is_file():
-            self.send_error(404, "Not found")
+            self._send_not_found()
             return
         content_type = {
             ".png": "image/png",
@@ -394,7 +458,7 @@ class MechanicsWebHandler(BaseHTTPRequestHandler):
             ".webp": "image/webp",
         }.get(target.suffix.lower())
         if content_type is None:
-            self.send_error(404, "Not found")
+            self._send_not_found()
             return
         self._send_bytes(
             target.read_bytes(),
@@ -454,7 +518,12 @@ class MechanicsWebHandler(BaseHTTPRequestHandler):
             raise RequestBodyError("请求长度无效。", 400)
         if length > limit:
             raise RequestBodyError(f"请求内容过大：超过 {limit} 字节上限。", 413)
-        body = self.rfile.read(length)
+        try:
+            body = self.rfile.read(length)
+        except (TimeoutError, socket.timeout):
+            raise RequestBodyError("读取请求内容超时。", 408) from None
+        except ConnectionError:
+            raise RequestBodyError("请求连接已中断。", 400) from None
         if len(body) != length:
             raise RequestBodyError("请求内容不完整。", 400)
         return body
@@ -492,7 +561,7 @@ class MechanicsWebHandler(BaseHTTPRequestHandler):
         web_root = WEB_ROOT.resolve()
         target = (WEB_ROOT / relative_path).resolve()
         if not target.is_relative_to(web_root) or not target.is_file():
-            self.send_error(404, "Not found")
+            self._send_not_found()
             return
 
         content_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
@@ -502,12 +571,23 @@ class MechanicsWebHandler(BaseHTTPRequestHandler):
 
     def _serve_manual(self) -> None:
         if not MANUAL_FILE.is_file():
-            self.send_error(404, "The v1.3.2 historical manual is unavailable")
+            self._send_not_found(f"Manual {MANUAL_FILENAME} is unavailable")
             return
         self._send_bytes(
             MANUAL_FILE.read_bytes(),
             content_type="application/pdf",
             headers={"Content-Disposition": f'attachment; filename="{MANUAL_FILENAME}"'},
+        )
+
+    def _send_not_found(self, message: str = "Not found") -> None:
+        request_path = urlsplit(self.path).path
+        if request_path == "/api" or request_path.startswith("/api/"):
+            self._send_json({"error": message}, status=404)
+            return
+        self._send_bytes(
+            f"{message}\n".encode("utf-8"),
+            content_type="text/plain; charset=utf-8",
+            status=404,
         )
 
     def _send_json(
@@ -556,8 +636,12 @@ class MechanicsWebHandler(BaseHTTPRequestHandler):
         security_headers.update(headers or {})
         for key, value in security_headers.items():
             self.send_header(key, value)
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.end_headers()
+            if not getattr(self, "_head_only", False):
+                self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
 
 
 def _proxy_networks(config: str) -> tuple:
@@ -645,7 +729,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     auth_service, auth_cookie_secure = create_auth_service(PROJECT_ROOT)
-    server = ThreadingHTTPServer((args.host, args.port), MechanicsWebHandler)
+    server = MechanicsHTTPServer((args.host, args.port), MechanicsWebHandler)
     server.trusted_proxies = _proxy_networks(os.environ.get("CMS_TRUSTED_PROXIES", ""))
     server.public_origin = os.environ.get("CMS_PUBLIC_ORIGIN", "").strip() or None
     server.auth_service = auth_service

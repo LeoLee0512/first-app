@@ -50,6 +50,29 @@ class ManualDownloadTests(unittest.TestCase):
             urlopen(f"{self.base_url}/downloads/%2e%2e/index.html", timeout=5)
         self.assertEqual(context.exception.code, 404)
 
+    def test_head_manual_and_missing_manual_headers(self):
+        from unittest.mock import patch
+        from urllib.request import Request
+
+        req = Request(
+            f"{self.base_url}/downloads/computational-mechanics-solver-v1.5.1-manual.pdf",
+            method="HEAD",
+        )
+        with urlopen(req, timeout=5) as response:
+            body = response.read()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(body, b"")
+            self.assertEqual(int(response.headers["Content-Length"]), MANUAL_FILE.stat().st_size)
+            self.assertEqual(response.headers["X-Frame-Options"], "DENY")
+
+        with patch("mechanics_mvp.webapp.MANUAL_FILE", MANUAL_FILE.with_name("missing-manual.pdf")):
+            with self.assertRaises(HTTPError) as captured:
+                urlopen(f"{self.base_url}/downloads/computational-mechanics-solver-v1.5.1-manual.pdf", timeout=5)
+            err_body = captured.exception.read().decode("utf-8", errors="replace")
+            self.assertEqual(captured.exception.code, 404)
+            self.assertEqual(captured.exception.headers["X-Frame-Options"], "DENY")
+            self.assertNotIn("v1.3.2", err_body)
+
 
 if __name__ == "__main__":
     unittest.main()
