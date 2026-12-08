@@ -296,6 +296,63 @@ class PlatformAuditTests(unittest.TestCase):
             payload = runtime_version_payload()
             self.assertIsNone(payload["git_dirty"])
 
+    def test_postgres_sql_translation_preserves_literals_comments_and_pools_connections(self) -> None:
+        pg_db = Database("postgresql://cms:secret@localhost:5432/cms")
+        sql = (
+            "-- why? 100% safe?\n"
+            "/* block ? comment */\n"
+            "SELECT '?' AS q, \"col?name\" FROM users WHERE username = ? AND role != 'what?'"
+        )
+        translated = pg_db._sql(sql)
+        self.assertIn("-- why? 100% safe?", translated)
+        self.assertIn("/* block ? comment */", translated)
+        self.assertIn("'?'", translated)
+        self.assertIn('"col?name"', translated)
+        self.assertIn("'what?'", translated)
+        self.assertIn("username = %s", translated)
+
+        created_connections = []
+
+        class FakeCursor:
+            def fetchone(self):
+                return {"ok": 1}
+
+        class FakePgConn:
+            def __init__(self) -> None:
+                self.closed = False
+                self.broken = False
+                self.calls: list[tuple] = []
+
+            def execute(self, *args):
+                self.calls.append(args)
+                return FakeCursor()
+
+            def commit(self) -> None:
+                pass
+
+            def rollback(self) -> None:
+                pass
+
+            def close(self) -> None:
+                self.closed = True
+
+        def fake_connect() -> FakePgConn:
+            conn = FakePgConn()
+            created_connections.append(conn)
+            return conn
+
+        with patch.object(pg_db, "_connect", side_effect=fake_connect):
+            row1 = pg_db.fetch_one("SELECT 1 AS ok -- 100% literal")
+            row2 = pg_db.fetch_one("SELECT ? AS ok", (1,))
+            self.assertEqual(row1, {"ok": 1})
+            self.assertEqual(row2, {"ok": 1})
+            self.assertEqual(len(created_connections), 1)
+            # First call had empty parameters -> executed with 1 arg (no empty params tuple)
+            self.assertEqual(len(created_connections[0].calls[0]), 1)
+            self.assertEqual(len(created_connections[0].calls[1]), 2)
+            pg_db.close()
+            self.assertTrue(created_connections[0].closed)
+
 
 if __name__ == "__main__":
     unittest.main()

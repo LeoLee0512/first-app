@@ -292,6 +292,82 @@ class AuthServiceTests(unittest.TestCase):
                         invalid,
                     )
 
+    def test_avatar_validation_maps_decompression_bomb_and_syntax_errors_to_validation_error(self) -> None:
+        from unittest.mock import patch
+
+        issued = self._register()
+        valid_bytes = self._png_bytes()
+        for err in (Image.DecompressionBombError("bomb"), SyntaxError("bad chunk"), EOFError("truncated")):
+            with self.subTest(error=type(err).__name__):
+                with patch("mechanics_mvp.auth.Image.open", side_effect=err):
+                    with self.assertRaises(AuthValidationError):
+                        self.service.update_avatar(
+                            issued.session_token,
+                            issued.csrf_token,
+                            AvatarUpload("p.png", "image/png", valid_bytes),
+                        )
+
+    def test_session_throttles_last_seen_writes_and_prunes_expired_records(self) -> None:
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+
+        now_box = [datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc)]
+        root = Path(self.temp_dir.name)
+        clock_service = AuthService(
+            self.database,
+            AuthConfig(
+                avatar_root=root / "avatars",
+                audit_secret=b"test-audit-secret-with-enough-entropy",
+                session_ttl=timedelta(hours=1),
+                login_window=timedelta(minutes=15),
+                registration_window=timedelta(hours=1),
+            ),
+            now=lambda: now_box[0],
+        )
+        issued = clock_service.register(
+            username="clockuser",
+            password="correct-horse-battery",
+            display_name="时钟测试",
+            remote_address="198.51.100.88",
+        )
+        # Immediate session read within 60s touch window should not perform an UPDATE write
+        real_execute_on = self.database.execute_on
+        writes: list[str] = []
+
+        def spy_execute(conn, stmt, params=()):
+            if "UPDATE sessions SET last_seen_at" in stmt:
+                writes.append(stmt)
+            return real_execute_on(conn, stmt, params)
+
+        now_box[0] += timedelta(seconds=10)
+        with patch.object(self.database, "execute_on", side_effect=spy_execute):
+            view = clock_service.session(issued.session_token)
+        self.assertIsNotNone(view)
+        self.assertEqual(len(writes), 0)
+
+        # After 65s, last_seen_at IS refreshed
+        now_box[0] += timedelta(seconds=65)
+        with patch.object(self.database, "execute_on", side_effect=spy_execute):
+            view2 = clock_service.session(issued.session_token)
+        self.assertIsNotNone(view2)
+        self.assertEqual(len(writes), 1)
+
+        # Advance past session_ttl + retention window so old session & attempts are expired/stale
+        now_box[0] += timedelta(days=2)
+        fresh = clock_service.login(
+            username="clockuser",
+            password="correct-horse-battery",
+            remote_address="198.51.100.88",
+        )
+        self.assertNotEqual(fresh.session_token, issued.session_token)
+        remaining_sessions = self.database.fetch_all(
+            "SELECT id FROM sessions WHERE user_id = ?",
+            (issued.user.id,),
+        )
+        self.assertEqual(len(remaining_sessions), 1)
+        remaining_attempts = self.database.fetch_all("SELECT id, attempted_at FROM login_attempts")
+        self.assertEqual(len(remaining_attempts), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

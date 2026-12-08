@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import io
 import secrets
+import struct
 import unicodedata
 import uuid
 from dataclasses import dataclass
@@ -96,6 +97,7 @@ class AuthConfig:
     avatar_root: Path
     audit_secret: bytes
     session_ttl: timedelta = timedelta(days=7)
+    session_touch_interval: timedelta = timedelta(seconds=60)
     login_window: timedelta = timedelta(minutes=15)
     login_username_limit: int = 8
     login_address_limit: int = 30
@@ -234,13 +236,21 @@ class AuthService:
         if record is None:
             return None
         csrf_token = self._csrf_token(session_token)
-        now = _iso(self._now())
-        with self.database.transaction() as connection:
-            self.database.execute_on(
-                connection,
-                "UPDATE sessions SET last_seen_at = ? WHERE id = ?",
-                (now, record["session_id"]),
-            )
+        now_dt = self._now()
+        last_seen_raw = record.get("last_seen_at")
+        should_touch = True
+        if last_seen_raw:
+            try:
+                should_touch = (now_dt - _parse_iso(str(last_seen_raw))) >= self.config.session_touch_interval
+            except ValueError:
+                should_touch = True
+        if should_touch:
+            with self.database.transaction() as connection:
+                self.database.execute_on(
+                    connection,
+                    "UPDATE sessions SET last_seen_at = ? WHERE id = ?",
+                    (_iso(now_dt), record["session_id"]),
+                )
         return SessionView(
             csrf_token=csrf_token,
             expires_at=str(record["expires_at"]),
@@ -387,6 +397,12 @@ class AuthService:
         csrf_token = self._csrf_token(session_token)
         now_dt = self._now()
         now = _iso(now_dt)
+        revoked_cutoff = _iso(now_dt - self.config.session_ttl)
+        self.database.execute_on(
+            connection,
+            "DELETE FROM sessions WHERE expires_at <= ? OR (revoked_at IS NOT NULL AND revoked_at <= ?)",
+            (now, revoked_cutoff),
+        )
         expires_at = _iso(now_dt + self.config.session_ttl)
         self.database.execute_on(
             connection,
@@ -420,7 +436,7 @@ class AuthService:
             """
             SELECT
                 s.id AS session_id, s.user_id, s.csrf_token_hash,
-                s.expires_at, s.revoked_at,
+                s.expires_at, s.last_seen_at, s.revoked_at,
                 u.username, u.password_hash, u.display_name, u.avatar_path,
                 u.role, u.created_at, u.is_active
             FROM sessions AS s
@@ -475,8 +491,15 @@ class AuthService:
         """
 
         attempt_id = str(uuid.uuid4())
-        since = _iso(self._now() - self.config.login_window)
+        now_dt = self._now()
+        since = _iso(now_dt - self.config.login_window)
+        prune_before = _iso(now_dt - max(self.config.login_window, self.config.registration_window))
         with self.database.transaction(immediate=True) as connection:
+            self.database.execute_on(
+                connection,
+                "DELETE FROM login_attempts WHERE attempted_at < ?",
+                (prune_before,),
+            )
             subject_failures = self._attempt_count_on(
                 connection, "login", "subject_hash", subject_hash, since
             )
@@ -496,8 +519,15 @@ class AuthService:
 
     def _reserve_registration_attempt(self, subject_hash: str, address_hash: str) -> str:
         attempt_id = str(uuid.uuid4())
-        since = _iso(self._now() - self.config.registration_window)
+        now_dt = self._now()
+        since = _iso(now_dt - self.config.registration_window)
+        prune_before = _iso(now_dt - max(self.config.login_window, self.config.registration_window))
         with self.database.transaction(immediate=True) as connection:
+            self.database.execute_on(
+                connection,
+                "DELETE FROM login_attempts WHERE attempted_at < ?",
+                (prune_before,),
+            )
             count = self._attempt_count_on(
                 connection,
                 "register",
@@ -601,6 +631,8 @@ class AuthService:
 
         try:
             with Image.open(io.BytesIO(avatar.data)) as image:
+                if max(image.size) > self.config.max_avatar_dimension:
+                    raise AuthValidationError("头像尺寸过大。")
                 image.verify()
             with Image.open(io.BytesIO(avatar.data)) as image:
                 if image.format != expected_format:
@@ -621,7 +653,15 @@ class AuthService:
                 return safe_extension, output.getvalue()
         except AuthValidationError:
             raise
-        except (UnidentifiedImageError, OSError, ValueError):
+        except (
+            UnidentifiedImageError,
+            Image.DecompressionBombError,
+            OSError,
+            ValueError,
+            SyntaxError,
+            EOFError,
+            struct.error,
+        ):
             raise AuthValidationError("头像文件已损坏或不是有效图片。") from None
 
     def _write_avatar(self, avatar_path: str, data: bytes) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from queue import Empty, Full, LifoQueue
 import re
 import sqlite3
 import time
@@ -12,6 +13,13 @@ from typing import Any, Iterator, Sequence
 
 
 DEFAULT_MIGRATIONS = Path(__file__).with_name("migrations")
+_PG_SQL_TOKEN_RE = re.compile(
+    r"'(?:''|[^'])*'"
+    r'|"(?:""|[^"])*"'
+    r"|--[^\r\n]*"
+    r"|/\*[\s\S]*?\*/"
+    r"|\?"
+)
 
 
 class DatabaseConfigurationError(RuntimeError):
@@ -24,6 +32,8 @@ class Database:
         self.migrations_dir = (migrations_dir or DEFAULT_MIGRATIONS).resolve()
         self.kind, self.location = self._parse_url(self.url)
         self._memory_lock = RLock()
+        self._pool_lock = RLock()
+        self._pg_pool: LifoQueue[Any] = LifoQueue(maxsize=8)
         self._closed = False
         self._memory = self._connect() if self.location == ":memory:" else None
 
@@ -41,11 +51,21 @@ class Database:
         raise DatabaseConfigurationError("DATABASE_URL must use sqlite:/// or postgresql://.")
 
     def close(self) -> None:
-        if self._memory is not None:
+        with self._pool_lock:
+            was_closed = self._closed
+            self._closed = True
+            while True:
+                try:
+                    pooled = self._pg_pool.get_nowait()
+                except Empty:
+                    break
+                try:
+                    pooled.close()
+                except Exception:
+                    pass
+        if self._memory is not None and not was_closed:
             with self._memory_lock:
-                if not self._closed:
-                    self._memory.close()
-                    self._closed = True
+                self._memory.close()
 
     def _connect(self):
         if self.kind == "sqlite":
@@ -68,7 +88,47 @@ class Database:
         return psycopg.connect(self.location, row_factory=dict_row)
 
     def _sql(self, statement: str) -> str:
-        return statement if self.kind == "sqlite" else statement.replace("?", "%s")
+        if self.kind == "sqlite":
+            return statement
+        return _PG_SQL_TOKEN_RE.sub(
+            lambda match: "%s" if match.group(0) == "?" else match.group(0),
+            statement,
+        )
+
+    def _acquire_connection(self) -> Any:
+        if self.kind == "postgresql":
+            with self._pool_lock:
+                if self._closed:
+                    raise DatabaseConfigurationError("Database is closed.")
+            while True:
+                try:
+                    candidate = self._pg_pool.get_nowait()
+                except Empty:
+                    break
+                if not getattr(candidate, "closed", False) and not getattr(candidate, "broken", False):
+                    return candidate
+                try:
+                    candidate.close()
+                except Exception:
+                    pass
+        elif self._closed:
+            raise DatabaseConfigurationError("Database is closed.")
+        return self._connect()
+
+    def _release_connection(self, connection: Any, *, reusable: bool) -> None:
+        if self.kind == "postgresql" and reusable:
+            with self._pool_lock:
+                if (
+                    not self._closed
+                    and not getattr(connection, "closed", False)
+                    and not getattr(connection, "broken", False)
+                ):
+                    try:
+                        self._pg_pool.put_nowait(connection)
+                        return
+                    except Full:
+                        pass
+        connection.close()
 
     @contextmanager
     def transaction(self, *, immediate: bool = False) -> Iterator[Any]:
@@ -86,7 +146,8 @@ class Database:
             if self._closed:
                 self._memory_lock.release()
                 raise DatabaseConfigurationError("Database is closed.")
-        connection = self._memory if self._memory is not None else self._connect()
+        connection = self._memory if self._memory is not None else self._acquire_connection()
+        reusable = True
         try:
             if immediate and self.kind == "sqlite":
                 connection.execute("BEGIN IMMEDIATE")
@@ -95,11 +156,14 @@ class Database:
             yield connection
             connection.commit()
         except Exception:
-            connection.rollback()
+            try:
+                connection.rollback()
+            except Exception:
+                reusable = False
             raise
         finally:
             if self._memory is None:
-                connection.close()
+                self._release_connection(connection, reusable=reusable)
             else:
                 self._memory_lock.release()
 
@@ -109,7 +173,11 @@ class Database:
         statement: str,
         parameters: Sequence[Any] = (),
     ) -> Any:
-        return connection.execute(self._sql(statement), tuple(parameters))
+        sql = self._sql(statement)
+        params = tuple(parameters)
+        if self.kind == "postgresql" and not params:
+            return connection.execute(sql)
+        return connection.execute(sql, params)
 
     def fetch_one_on(
         self,

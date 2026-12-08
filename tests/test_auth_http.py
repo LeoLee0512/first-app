@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from mechanics_mvp.auth_http import create_auth_service
+from mechanics_mvp.auth_http import create_auth_service, read_session_cookie
 
 
 class AuthHttpConfigurationTests(unittest.TestCase):
@@ -78,6 +78,29 @@ class AuthHttpConfigurationTests(unittest.TestCase):
             ):
                 _service, secure = create_auth_service(root)
             self.assertTrue(secure)
+
+    def test_read_session_cookie_ignores_malformed_sibling_cookies_and_reads_multi_headers(self) -> None:
+        self.assertEqual(
+            read_session_cookie({"Cookie": "other[key]=1; cms_session=tok_abc"}),
+            "tok_abc",
+        )
+        self.assertEqual(
+            read_session_cookie({"Cookie": 'prefs={"theme":"dark"}; cms_session=tok_def; bad[2]=x'}),
+            "tok_def",
+        )
+        self.assertEqual(
+            read_session_cookie({"Cookie": 'cms_session="quoted_tok"'}),
+            "quoted_tok",
+        )
+
+        class MultiCookieHeaders:
+            def get(self, key: str, default: str = "") -> str:
+                return "a=1; broken[cookie]=2" if key == "Cookie" else default
+
+            def get_all(self, key: str) -> list[str]:
+                return ["a=1; broken[cookie]=2", "cms_session=from_second_header"] if key == "Cookie" else []
+
+        self.assertEqual(read_session_cookie(MultiCookieHeaders()), "from_second_header")
 
 
 if __name__ == "__main__":

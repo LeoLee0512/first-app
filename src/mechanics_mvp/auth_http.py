@@ -95,16 +95,33 @@ def require_same_origin(headers: Any, *, public_origin: str | None = None, schem
 
 
 def read_session_cookie(headers: Any) -> str:
-    raw_cookie = str(headers.get("Cookie", ""))
-    if not raw_cookie:
+    if headers is None:
         return ""
-    cookie = SimpleCookie()
-    try:
-        cookie.load(raw_cookie)
-    except Exception:
-        return ""
-    morsel = cookie.get(SESSION_COOKIE_NAME)
-    return morsel.value if morsel is not None else ""
+    get_all = getattr(headers, "get_all", None)
+    raw_headers = get_all("Cookie") if callable(get_all) else None
+    if not raw_headers:
+        single = headers.get("Cookie", "")
+        raw_headers = [single] if single else []
+    token = ""
+    for header_value in raw_headers:
+        for fragment in str(header_value).split(";"):
+            name, separator, raw_value = fragment.partition("=")
+            if not separator or name.strip() != SESSION_COOKIE_NAME:
+                continue
+            cleaned = raw_value.strip()
+            isolated = SimpleCookie()
+            try:
+                isolated.load(f"{SESSION_COOKIE_NAME}={cleaned}")
+                morsel = isolated.get(SESSION_COOKIE_NAME)
+                if morsel is not None:
+                    token = morsel.value
+                    continue
+            except Exception:
+                pass
+            if len(cleaned) >= 2 and cleaned[0] == '"' and cleaned[-1] == '"':
+                cleaned = cleaned[1:-1]
+            token = cleaned
+    return token
 
 
 def make_session_cookie(issued: IssuedSession, *, secure: bool) -> str:
