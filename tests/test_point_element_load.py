@@ -194,6 +194,59 @@ class PointElementLoadTests(unittest.TestCase):
         self.assertEqual(len(flexibility), 1)
         self.assertAlmostEqual(flexibility[0]["flexibility"], 8.0 / (3 * 200e9 * 8e-5))
 
+    def test_endpoint_couple_on_moment_released_end_stays_on_member(self):
+        length = 4.0
+        couple = 10_000.0
+        released_i = Project(
+            nodes=(Node("A", 0.0, 0.0, (True, True, True)), Node("B", length, 0.0, (False, True, False))),
+            materials=MATERIALS,
+            sections=SECTIONS,
+            elements=(Element("E1", "A", "B", "steel", "section", "frame", moment_release_i=True),),
+            element_loads=(ElementLoad("E1", "point_global", ratio=0.0, mz=couple),),
+        )
+        result_i = Frame2DSolver().solve(released_i)
+        self.assertAlmostEqual(result_i.reactions["A"]["mz"], 0.0)
+        self.assertAlmostEqual(result_i.reactions["A"]["fy"], couple / length)
+        self.assertAlmostEqual(result_i.reactions["B"]["fy"], -couple / length)
+        self.assertAlmostEqual(result_i.element_diagrams["E1"][0]["m"], -couple)
+        self.assertAlmostEqual(result_i.element_diagrams["E1"][-1]["m"], 0.0)
+        self.assertEqual(result_i.summary["load_point_flexibility"], [])
+
+        released_j = Project(
+            nodes=(Node("A", 0.0, 0.0, (True, True, False)), Node("B", length, 0.0, (False, True, True))),
+            materials=MATERIALS,
+            sections=SECTIONS,
+            elements=(Element("E1", "A", "B", "steel", "section", "frame", moment_release_j=True),),
+            element_loads=(ElementLoad("E1", "point_global", ratio=1.0, mz=couple),),
+        )
+        result_j = Frame2DSolver().solve(released_j)
+        self.assertAlmostEqual(result_j.reactions["B"]["mz"], 0.0)
+        self.assertAlmostEqual(result_j.reactions["A"]["fy"], couple / length)
+        self.assertAlmostEqual(result_j.reactions["B"]["fy"], -couple / length)
+        before_j = max(
+            (row for row in result_j.element_diagrams["E1"] if row["x"] < length),
+            key=lambda row: row["x"],
+        )
+        self.assertAlmostEqual(before_j["m"], couple)
+        self.assertAlmostEqual(result_j.element_diagrams["E1"][-1]["m"], 0.0)
+
+    def test_endpoint_couple_with_force_on_pin_supported_released_end_solves(self):
+        length = 4.0
+        couple = 10_000.0
+        force = -2_000.0
+        project = Project(
+            nodes=(Node("A", 0.0, 0.0, (True, True, False)), Node("B", length, 0.0, (True, True, True))),
+            materials=MATERIALS,
+            sections=SECTIONS,
+            elements=(Element("E1", "A", "B", "steel", "section", "frame", moment_release_i=True),),
+            element_loads=(ElementLoad("E1", "point_global", ratio=0.0, fy=force, mz=couple),),
+        )
+        result = Frame2DSolver().solve(project)
+        self.assertAlmostEqual(result.reactions["B"]["mz"], 0.5 * couple)
+        self.assertAlmostEqual(result.reactions["A"]["fy"] + result.reactions["B"]["fy"], -force)
+        self.assertEqual(len(result.summary["load_point_flexibility"]), 1)
+        self.assertEqual(result.summary["load_point_flexibility"][0]["kind"], "translation")
+
 
 if __name__ == "__main__":
     unittest.main()

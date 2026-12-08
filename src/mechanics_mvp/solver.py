@@ -350,9 +350,14 @@ def _assemble_endpoint_point_load(
 ) -> bool:
     if load.kind != "point_global" or load.ratio is None:
         return False
-    if not (math.isclose(load.ratio, 0.0, abs_tol=1e-12) or math.isclose(load.ratio, 1.0, abs_tol=1e-12)):
+    at_start = math.isclose(load.ratio, 0.0, abs_tol=1e-12)
+    at_end = math.isclose(load.ratio, 1.0, abs_tol=1e-12)
+    if not (at_start or at_end):
         return False
-    node_id = element.node_i if math.isclose(load.ratio, 0.0, abs_tol=1e-12) else element.node_j
+    released = (at_start and element.moment_release_i) or (at_end and element.moment_release_j)
+    if released and not math.isclose(load.mz, 0.0, abs_tol=1e-12):
+        return False
+    node_id = element.node_i if at_start else element.node_j
     loads[dof_index[(node_id, "ux")]] += load.fx
     loads[dof_index[(node_id, "uy")]] += load.fy
     loads[dof_index[(node_id, "rz")]] += load.mz
@@ -973,7 +978,8 @@ def _flexibility_load_points(project: Project) -> list[tuple[str, float, float, 
             continue
         element = elements[load.element]
         node_id = element.node_i if at_start else element.node_j
-        points.append((node_id, load.fx, load.fy, load.mz))
+        released = (at_start and element.moment_release_i) or (at_end and element.moment_release_j)
+        points.append((node_id, load.fx, load.fy, 0.0 if released else load.mz))
     totals: dict[str, np.ndarray] = {}
     scales: dict[str, list[float]] = {}
     for node, fx, fy, mz in points:
