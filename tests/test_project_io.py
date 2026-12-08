@@ -132,6 +132,102 @@ class ProjectIoTests(unittest.TestCase):
         self.assertLess(result.displacements["B"]["uy"], 0.0)
         self.assertAlmostEqual(result.reactions["A"]["fy"], 10_000.0)
 
+    def test_missing_keys_non_mappings_and_booleans_raise_validation_error(self):
+        bad_payloads = (
+            {"nodes": [123]},
+            {"nodes": [{"id": "A"}]},
+            {"materials": [{"id": "steel"}]},
+            {"materials": [{"id": "steel", "E": "200 GPa", "nu": True}]},
+            {"sections": [{"id": "s"}]},
+            {"elements": [{"id": "E1", "node_i": "A"}]},
+            {"couplings": [{"node_i": "A"}]},
+            {"loads": {"nodes": [{}]}},
+            {"loads": {"elements": [{"element": "E1", "kind": "point_global", "ratio": True}]}},
+        )
+        for raw in bad_payloads:
+            with self.subTest(raw=raw):
+                with self.assertRaises(ValidationError):
+                    project_from_dict(raw)
+
+    def test_null_optional_nu_and_restraints_3d_fall_back_cleanly(self):
+        project = project_from_dict(
+            {
+                "materials": [{"id": "steel", "E": "200 GPa", "nu": None}],
+                "nodes": [
+                    {
+                        "id": "A",
+                        "x": "0 m",
+                        "restraints": ["ux", "uy", "uz"],
+                        "restraints_3d": None,
+                    }
+                ],
+            }
+        )
+        self.assertAlmostEqual(project.materials[0].poisson_ratio, 0.3)
+        self.assertEqual(project.nodes[0].restraints_3d, (True, True, True, False, False, False))
+
+    def test_2d_solver_rejects_out_of_plane_z_and_spatial_restraints(self):
+        base = {
+            "materials": [{"id": "s", "E": "200 GPa"}],
+            "sections": [{"id": "sec", "A": "100 cm^2", "I": "8000 cm^4"}],
+            "elements": [{"id": "E1", "node_i": "A", "node_j": "B", "material": "s", "section": "sec"}],
+            "loads": {"nodes": [{"node": "B", "fy": "-10 kN"}]},
+        }
+        with_z = {
+            **base,
+            "nodes": [
+                {"id": "A", "x": "0 m", "restraints": ["ux", "uy", "rz"]},
+                {"id": "B", "x": "3 m", "z": "4 m"},
+            ],
+        }
+        with self.assertRaisesRegex(ValidationError, "frame3d"):
+            Frame2DSolver().solve(project_from_dict(with_z))
+
+        with_uz = {
+            **base,
+            "nodes": [
+                {"id": "A", "x": "0 m", "restraints": ["ux", "uy", "rz"]},
+                {"id": "B", "x": "3 m", "restraints": ["uz"]},
+            ],
+        }
+        with self.assertRaisesRegex(ValidationError, "frame3d"):
+            Frame2DSolver().solve(project_from_dict(with_uz))
+
+    def test_3d_solver_rejects_isolated_nodes_and_unsupported_uniform_global_components(self):
+        from mechanics_mvp.engine import solve_with_backend
+
+        isolated_3d = project_from_dict(
+            {
+                "metadata": {"solver": "frame3d"},
+                "materials": [{"id": "m", "E": "200 GPa", "nu": 0.3}],
+                "sections": [{"id": "s", "A": "10000 mm^2", "I": "80000000 mm^4", "J": "160000000 mm^4"}],
+                "nodes": [
+                    {"id": "A", "x": 0, "restraints_3d": ["ux", "uy", "uz", "rx", "ry", "rz"]},
+                    {"id": "B", "x": 2},
+                    {"id": "ISO", "x": 5, "restraints_3d": ["ux", "uy", "uz", "rx", "ry", "rz"]},
+                ],
+                "elements": [{"id": "E1", "node_i": "A", "node_j": "B", "material": "m", "section": "s"}],
+            }
+        )
+        with self.assertRaisesRegex(ValidationError, "ISO"):
+            solve_with_backend(isolated_3d, "frame3d")
+
+        local_field_on_3d = project_from_dict(
+            {
+                "metadata": {"solver": "frame3d"},
+                "materials": [{"id": "m", "E": "200 GPa", "nu": 0.3}],
+                "sections": [{"id": "s", "A": "10000 mm^2", "I": "80000000 mm^4", "J": "160000000 mm^4"}],
+                "nodes": [
+                    {"id": "A", "x": 0, "restraints_3d": ["ux", "uy", "uz", "rx", "ry", "rz"]},
+                    {"id": "B", "x": 2},
+                ],
+                "elements": [{"id": "E1", "node_i": "A", "node_j": "B", "material": "m", "section": "s"}],
+                "loads": {"elements": [{"element": "E1", "kind": "uniform_global", "qy": -1000}]},
+            }
+        )
+        with self.assertRaises(ValidationError):
+            solve_with_backend(local_field_on_3d, "frame3d")
+
 
 if __name__ == "__main__":
     unittest.main()

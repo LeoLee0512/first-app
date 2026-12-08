@@ -41,6 +41,7 @@ def load_project(path: str | Path, backend: str | None = None) -> Project:
 
 
 def project_from_dict(raw: dict[str, Any]) -> Project:
+    raw = _require_mapping(raw, "project")
     materials = tuple(_parse_material(item) for item in _optional_list(raw, "materials"))
     sections = tuple(_parse_section(item) for item in _optional_list(raw, "sections"))
     nodes = tuple(_parse_node(item) for item in _optional_list(raw, "nodes"))
@@ -71,13 +72,16 @@ def project_from_dict(raw: dict[str, Any]) -> Project:
 
 
 def _parse_coupling(raw: dict[str, Any]) -> NodeCoupling:
+    raw = _require_mapping(raw, "coupling")
+    node_i = str(_require_field(raw, "node_i", "coupling"))
+    node_j = str(_require_field(raw, "node_j", "coupling"))
     if raw.get("dofs") is None:
         dofs: tuple[str, ...] = ("ux", "uy")
     else:
-        dofs = tuple(_optional_list(raw, "dofs"))
+        dofs = tuple(str(item) for item in _optional_list(raw, "dofs"))
     return NodeCoupling(
-        node_i=str(raw["node_i"]),
-        node_j=str(raw["node_j"]),
+        node_i=node_i,
+        node_j=node_j,
         dofs=dofs,
     )
 
@@ -104,10 +108,12 @@ def _parse_angle_degrees(value: Any, label: str) -> float:
 
 
 def _parse_node(raw: dict[str, Any]) -> Node:
+    raw = _require_mapping(raw, "node")
+    node_id = str(_require_field(raw, "id", "node"))
+    raw_x = _require_field(raw, "x", f"node {node_id}")
     support = _optional_mapping(raw, "support")
     raw_angle = raw.get("support_angle")
     support_angle_val = support.get("angle")
-    node_id = str(raw["id"])
     if raw_angle is not None and support_angle_val is not None:
         angle = _parse_angle_degrees(raw_angle, f"support_angle at node {node_id}")
         nested = _parse_angle_degrees(support_angle_val, f"support.angle at node {node_id}")
@@ -119,31 +125,40 @@ def _parse_node(raw: dict[str, Any]) -> Node:
         angle = _parse_angle_degrees(support_angle_val, f"support.angle at node {node_id}")
     else:
         angle = 0.0
+    raw_restraints_3d = raw.get("restraints_3d")
+    effective_restraints_3d = raw.get("restraints", ()) if raw_restraints_3d is None else raw_restraints_3d
     return Node(
         id=node_id,
-        x=to_si(raw["x"], default_unit="m"),
+        x=to_si(raw_x, default_unit="m"),
         y=to_si(raw.get("y", 0.0), default_unit="m"),
         restraints=_parse_restraints(raw.get("restraints", ())),
         support_angle=angle,
         z=to_si(raw.get("z", 0.0), default_unit="m"),
-        restraints_3d=_parse_restraints_3d(raw.get("restraints_3d", raw.get("restraints", ()))),
+        restraints_3d=_parse_restraints_3d(effective_restraints_3d),
     )
 
 
 def _parse_material(raw: dict[str, Any]) -> Material:
+    raw = _require_mapping(raw, "material")
+    material_id = str(_require_field(raw, "id", "material"))
+    raw_e = _require_field(raw, "E", f"material {material_id}")
+    raw_nu = raw.get("nu")
     return Material(
-        id=str(raw["id"]),
-        elastic_modulus=to_si(raw["E"], default_unit="Pa"),
-        poisson_ratio=float(raw.get("nu", 0.3)),
+        id=material_id,
+        elastic_modulus=to_si(raw_e, default_unit="Pa"),
+        poisson_ratio=0.3 if raw_nu is None else _float_field(raw_nu, f"material {material_id} nu"),
     )
 
 
 def _parse_section(raw: dict[str, Any]) -> Section:
+    raw = _require_mapping(raw, "section")
+    section_id = str(_require_field(raw, "id", "section"))
+    raw_area = _require_field(raw, "A", f"section {section_id}")
     section_modulus = raw.get("W")
     raw_inertia = raw.get("I")
     return Section(
-        id=str(raw["id"]),
-        area=to_si(raw["A"], default_unit="m^2"),
+        id=section_id,
+        area=to_si(raw_area, default_unit="m^2"),
         inertia=0.0 if raw_inertia is None else to_si(raw_inertia, default_unit="m^4"),
         section_modulus=None if section_modulus is None else to_si(section_modulus, default_unit="m^3"),
         inertia_y=_optional_si(raw, "Iy", "m^4"),
@@ -153,19 +168,25 @@ def _parse_section(raw: dict[str, Any]) -> Section:
 
 
 def _parse_element(raw: dict[str, Any]) -> Element:
+    raw = _require_mapping(raw, "element")
+    element_id = str(_require_field(raw, "id", "element"))
+    node_i = str(_require_field(raw, "node_i", f"element {element_id}"))
+    node_j = str(_require_field(raw, "node_j", f"element {element_id}"))
+    material = str(_require_field(raw, "material", f"element {element_id}"))
+    section = str(_require_field(raw, "section", f"element {element_id}"))
     geometry = raw.get("geometry")
     if geometry is not None and (not isinstance(geometry, str) or geometry not in {"straight", "tee"}):
         raise ValidationError(
-            f"Element {raw['id']} geometry {geometry!r} must be discretised into straight members."
+            f"Element {element_id} geometry {geometry!r} must be discretised into straight members."
         )
     release_i = raw.get("moment_release_i")
     release_j = raw.get("moment_release_j")
     return Element(
-        id=str(raw["id"]),
-        node_i=str(raw["node_i"]),
-        node_j=str(raw["node_j"]),
-        material=str(raw["material"]),
-        section=str(raw["section"]),
+        id=element_id,
+        node_i=node_i,
+        node_j=node_j,
+        material=material,
+        section=section,
         type=str(raw.get("type", "frame")),
         moment_release_i=False if release_i is None else _boolean(release_i),
         moment_release_j=False if release_j is None else _boolean(release_j),
@@ -173,8 +194,10 @@ def _parse_element(raw: dict[str, Any]) -> Element:
 
 
 def _parse_nodal_load(raw: dict[str, Any]) -> NodalLoad:
+    raw = _require_mapping(raw, "nodal load")
+    node_id = str(_require_field(raw, "node", "nodal load"))
     return NodalLoad(
-        node=str(raw["node"]),
+        node=node_id,
         fx=to_si(raw.get("fx", 0.0), default_unit="N"),
         fy=to_si(raw.get("fy", 0.0), default_unit="N"),
         mz=to_si(raw.get("mz", 0.0), default_unit="N*m"),
@@ -185,15 +208,18 @@ def _parse_nodal_load(raw: dict[str, Any]) -> NodalLoad:
 
 
 def _parse_element_load(raw: dict[str, Any]) -> ElementLoad:
+    raw = _require_mapping(raw, "element load")
+    element_id = str(_require_field(raw, "element", "element load"))
     kind = str(raw.get("kind", "uniform_local"))
     # A distributed couple carries an intensity (N*m per metre of element);
     # every other kind uses mz as a concentrated couple.
     moment_unit = "N*m/m" if kind == "uniform_moment_local" else "N*m"
     force_unit = "N/m" if kind == "uniform_global" else "N"
+    raw_ratio = raw.get("ratio")
     return ElementLoad(
-        element=str(raw["element"]),
+        element=element_id,
         kind=kind,
-        ratio=None if raw.get("ratio") is None else float(raw["ratio"]),
+        ratio=None if raw_ratio is None else _float_field(raw_ratio, f"element load on {element_id} ratio"),
         fx=to_si(raw.get("fx", 0.0), default_unit=force_unit),
         fy=to_si(raw.get("fy", 0.0), default_unit=force_unit),
         mz=to_si(raw.get("mz", 0.0), default_unit=moment_unit),
@@ -282,6 +308,27 @@ def _optional_si(raw: dict[str, Any], key: str, default_unit: str) -> float | No
     if value is None:
         return None
     return to_si(value, default_unit=default_unit)
+
+
+def _require_mapping(value: Any, label: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValidationError(f"{label} 必须是 JSON 对象。")
+    return value
+
+
+def _require_field(raw: dict[str, Any], key: str, label: str) -> Any:
+    if key not in raw or raw[key] is None:
+        raise ValidationError(f"{label} 缺少必填字段 {key!r}。")
+    return raw[key]
+
+
+def _float_field(value: Any, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValidationError(f"{label} 必须为数值，不能是 {value!r}。")
+    try:
+        return float(value)
+    except ValueError as exc:
+        raise ValidationError(f"{label} 数值无效：{value!r}。") from exc
 
 
 def _parse_coefficients(raw: Any, default_unit: str) -> tuple[float, ...]:

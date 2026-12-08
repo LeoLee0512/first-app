@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 import math
 
 import numpy as np
@@ -379,7 +380,7 @@ def _evaluate_axis_load(load: ElementLoad, axis: str, r: float) -> float:
 
     if load.kind == "polynomial_local":
         coefficients = load.qx_coefficients if axis == "x" else load.qy_coefficients
-        return sum(coefficient * r**power for power, coefficient in enumerate(coefficients))
+        return float(np.polynomial.polynomial.polyval(r, coefficients)) if coefficients else 0.0
 
     raise SolverError(f"Unsupported element load kind: {load.kind!r}")
 
@@ -412,7 +413,7 @@ def _axis_polynomial(load: ElementLoad, axis: str) -> tuple[float, ...]:
 
 
 def _evaluate_polynomial(coefficients: tuple[float, ...], ratio: float) -> float:
-    return sum(coefficient * ratio**power for power, coefficient in enumerate(coefficients))
+    return float(np.polynomial.polynomial.polyval(ratio, coefficients)) if coefficients else 0.0
 
 
 def _integrated_load_polynomials(
@@ -429,7 +430,9 @@ def _integrated_load_polynomials(
 
 
 def _polynomial_samples(coefficients: tuple[float, ...], samples: np.ndarray, length: float) -> np.ndarray:
-    return np.array([_evaluate_polynomial(coefficients, float(x) / length) for x in samples], dtype=float)
+    if not coefficients:
+        return np.zeros_like(samples, dtype=float)
+    return np.asarray(np.polynomial.polynomial.polyval(samples / length, coefficients), dtype=float)
 
 
 def _load_integrals(load: ElementLoad, length: float, transform: np.ndarray) -> dict[str, object]:
@@ -793,21 +796,30 @@ def _merge_sample_positions(
     length: float,
 ) -> list[float]:
     tol = 1e-9 * max(1.0, length)
-    merged: list[float] = list(base_positions)
+    merged: list[float] = sorted(base_positions)
     for pos in sorted(critical_positions):
-        if not any(abs(pos - existing) <= tol for existing in merged):
-            merged.append(pos)
+        idx = bisect_left(merged, pos)
+        near_left = idx > 0 and abs(pos - merged[idx - 1]) <= tol
+        near_right = idx < len(merged) and abs(pos - merged[idx]) <= tol
+        if not (near_left or near_right):
+            merged.insert(idx, pos)
+    sorted_events = sorted(event_positions)
     exact_events: set[float] = set()
-    for x in event_positions:
+    for x in sorted_events:
         exact_events.add(x)
         if x > 0.0:
             exact_events.add(math.nextafter(x, 0.0))
+
+    def _duplicates_event_right_limit(pos: float) -> bool:
+        if not sorted_events:
+            return False
+        lo = bisect_left(sorted_events, pos - tol)
+        hi = bisect_right(sorted_events, pos + tol)
+        return any(pos != sorted_events[i] and abs(pos - sorted_events[i]) <= tol for i in range(lo, hi))
+
     # Preserve exact event positions and their left limits unconditionally;
     # drop only non-event points that would duplicate an event right limit.
-    filtered = [
-        pos for pos in merged
-        if not any(abs(pos - ev) <= tol and pos != ev for ev in event_positions)
-    ]
+    filtered = [pos for pos in merged if not _duplicates_event_right_limit(pos)]
     return sorted(set(filtered) | exact_events)
 
 

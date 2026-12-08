@@ -73,8 +73,8 @@ UNIT_DIMENSIONS: dict[str, str] = {
     "kN/m": "force_per_length",
     "MN/m": "force_per_length",
     "N/mm": "force_per_length",
-    "N*m/m": "force",
-    "kN*m/m": "force",
+    "N*m/m": "moment_per_length",
+    "kN*m/m": "moment_per_length",
     "m^2": "area",
     "cm^2": "area",
     "mm^2": "area",
@@ -117,9 +117,25 @@ def to_si(quantity: Any, *, default_unit: str = "") -> float:
     if isinstance(quantity, dict):
         if "value" not in quantity:
             raise UnitError(f"Quantity object is missing 'value': {quantity!r}")
-        unit = str(quantity.get("unit", default_unit))
-        _quantity_factor(unit, default_unit)
-        return to_si(quantity["value"], default_unit=unit)
+        raw_value = quantity["value"]
+        if isinstance(raw_value, (dict, bool)):
+            raise UnitError(f"Invalid quantity value in object: {quantity!r}")
+        raw_unit = quantity.get("unit")
+        unit = default_unit if raw_unit is None else str(raw_unit)
+        conversion = _quantity_factor(unit, default_unit)
+        if isinstance(raw_value, (int, float)):
+            return float(raw_value) * conversion
+        if isinstance(raw_value, str):
+            match = _QUANTITY_RE.match(raw_value)
+            if not match:
+                raise UnitError(f"Invalid quantity string: {raw_value!r}")
+            inner_unit = match.group("unit")
+            if inner_unit:
+                if raw_unit is not None and normalize_unit(inner_unit) != normalize_unit(unit):
+                    raise UnitError(f"Conflicting units in quantity object: {inner_unit!r} vs {unit!r}.")
+                return float(match.group("value")) * _quantity_factor(inner_unit, default_unit)
+            return float(match.group("value")) * conversion
+        raise UnitError(f"Unsupported quantity value type: {type(raw_value).__name__}")
 
     raise UnitError(f"Unsupported quantity type: {type(quantity).__name__}")
 

@@ -51,6 +51,21 @@ class UnitTests(unittest.TestCase):
         with self.assertRaisesRegex(UnitError, "dimension"):
             project_from_dict(raw)
 
+    def test_distributed_moment_intensity_dimension_is_distinct_from_force(self):
+        with self.assertRaisesRegex(UnitError, "dimension"):
+            to_si("10 kN*m/m", default_unit="N")
+        with self.assertRaisesRegex(UnitError, "dimension"):
+            to_si("10 kN", default_unit="N*m/m")
+        self.assertAlmostEqual(to_si("2.5 kN*m/m", default_unit="N*m/m"), 2500.0)
+
+    def test_object_quantity_handles_null_unit_and_rejects_nested_or_conflicting_units(self):
+        self.assertAlmostEqual(to_si({"value": 12.5, "unit": None}, default_unit="m"), 12.5)
+        self.assertAlmostEqual(to_si({"value": "2500", "unit": "mm"}, default_unit="m"), 2.5)
+        with self.assertRaises(UnitError):
+            to_si({"value": {"value": 1, "unit": "m"}, "unit": "m"}, default_unit="m")
+        with self.assertRaises(UnitError):
+            to_si({"value": "10 N", "unit": "kN"}, default_unit="N")
+
 
 if __name__ == "__main__":
     unittest.main()

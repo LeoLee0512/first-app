@@ -144,6 +144,7 @@ def _validate_spatial_project(project: Project) -> None:
         values = _section_constants(section)
         if any(value <= 0 for value in values):
             raise ValidationError("三维截面需要正的 A、Iy、Iz 和 J。")
+    connected: set[str] = set()
     for element in project.elements:
         if element.node_i not in nodes or element.node_j not in nodes:
             raise ValidationError(f"Element {element.id} references a missing node.")
@@ -156,6 +157,11 @@ def _validate_spatial_project(project: Project) -> None:
         ni, nj = nodes[element.node_i], nodes[element.node_j]
         if math.dist((ni.x, ni.y, ni.z), (nj.x, nj.y, nj.z)) <= 0:
             raise ValidationError(f"Element {element.id} has zero length.")
+        connected.add(element.node_i)
+        connected.add(element.node_j)
+    isolated = [node.id for node in project.nodes if node.id not in connected]
+    if isolated:
+        raise ValidationError(f"Isolated nodes are not allowed: {', '.join(isolated)}.")
     for load in project.nodal_loads:
         if load.node not in nodes:
             raise ValidationError(f"Nodal load references missing node {load.node}.")
@@ -165,6 +171,15 @@ def _validate_spatial_project(project: Project) -> None:
             raise ValidationError(f"Element load references missing element {load.element}.")
         if load.kind != "uniform_global":
             raise ValidationError("frame3d 当前杆件分布荷载仅支持 uniform_global。")
+        has_local_fields = (
+            load.mz != 0.0
+            or load.qx != 0.0
+            or load.qy != 0.0
+            or any(val is not None and val != 0.0 for val in (load.qx_i, load.qx_j, load.qy_i, load.qy_j))
+            or any(val != 0.0 for val in (*load.qx_coefficients, *load.qy_coefficients))
+        )
+        if has_local_fields:
+            raise ValidationError("frame3d 的 uniform_global 仅支持全局分量 fx、fy、fz。")
 
 
 def _section_constants(section: Section) -> tuple[float, float, float, float]:

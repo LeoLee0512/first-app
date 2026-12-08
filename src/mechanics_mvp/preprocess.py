@@ -27,6 +27,9 @@ SUPPORTED_ELEMENT_LOADS = {
 # 36 MB for the pair. Larger models are refused before those arrays exist.
 MAX_SOLVE_NODES = 500
 MAX_SOLVE_DOFS = MAX_SOLVE_NODES * len(DOFS)
+MAX_SOLVE_ELEMENTS = 2000
+MAX_SOLVE_LOADS = 2000
+MAX_POLYNOMIAL_TERMS = 256
 
 
 def validate_size(project: Project, dimension: int = 2) -> None:
@@ -40,6 +43,13 @@ def validate_size(project: Project, dimension: int = 2) -> None:
             f"模型超过求解规模上限：最多 {MAX_SOLVE_DOFS // dofs_per_node} 个节点，"
             f"自由度及耦合条件合计最多 {MAX_SOLVE_DOFS}。分配稠密矩阵（{matrix_desc}）之前拒绝。"
         )
+    if len(project.elements) > MAX_SOLVE_ELEMENTS:
+        raise ValidationError(f"模型超过求解规模上限：最多 {MAX_SOLVE_ELEMENTS} 根杆件。")
+    if len(project.nodal_loads) + len(project.element_loads) > MAX_SOLVE_LOADS:
+        raise ValidationError(f"模型超过求解规模上限：节点与杆件荷载合计最多 {MAX_SOLVE_LOADS} 项。")
+    for load in project.element_loads:
+        if len(load.qx_coefficients) > MAX_POLYNOMIAL_TERMS or len(load.qy_coefficients) > MAX_POLYNOMIAL_TERMS:
+            raise ValidationError(f"多项式分布荷载超过项数上限：最多 {MAX_POLYNOMIAL_TERMS} 项。")
 
 
 def validate_project(project: Project) -> None:
@@ -116,6 +126,15 @@ def validate_project(project: Project) -> None:
     for node in project.nodes:
         if not math.isfinite(node.support_angle):
             raise ValidationError(f"Node {node.id} has a non-finite support_angle.")
+        if node.z != 0.0:
+            raise ValidationError(f"Node {node.id} has nonzero out-of-plane coordinate z; use frame3d.")
+        out_of_plane_restraints = [
+            name for name, active in zip(("uz", "rx", "ry"), node.restraints_3d[2:5]) if active
+        ]
+        if out_of_plane_restraints:
+            raise ValidationError(
+                f"Node {node.id} has out-of-plane restraint(s) ({', '.join(out_of_plane_restraints)}); use frame3d."
+            )
 
     isolated = [node.id for node in project.nodes if connected[node.id] == 0]
     if isolated:

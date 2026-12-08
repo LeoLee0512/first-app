@@ -163,6 +163,50 @@ class SolveRequestLimitTests(unittest.TestCase):
             validate_project(project)
         self.assertNotIn("求解规模上限", str(captured.exception))
 
+    def test_excessive_elements_loads_or_polynomial_terms_are_rejected(self):
+        base = {
+            "materials": [{"id": "steel", "E": "200 GPa"}],
+            "sections": [{"id": "default", "A": "10000 mm^2", "I": "80000000 mm^4"}],
+            "nodes": [
+                {"id": "N1", "x": "0 m", "y": "0 m", "restraints": ["ux", "uy", "rz"]},
+                {"id": "N2", "x": "2 m", "y": "0 m"},
+            ],
+            "elements": [{"id": "E1", "node_i": "N1", "node_j": "N2", "material": "steel", "section": "default"}],
+        }
+        too_many_elements = {
+            **base,
+            "elements": [
+                {"id": f"E{i}", "node_i": "N1", "node_j": "N2", "material": "steel", "section": "default"}
+                for i in range(2001)
+            ],
+        }
+        too_many_loads = {
+            **base,
+            "loads": {
+                "elements": [
+                    {"element": "E1", "kind": "point_global", "ratio": 0.5, "fy": -1}
+                    for _ in range(2001)
+                ]
+            },
+        }
+        too_many_poly_terms = {
+            **base,
+            "loads": {
+                "elements": [
+                    {"element": "E1", "kind": "polynomial_local", "qy_coefficients": [1.0] * 257}
+                ]
+            },
+        }
+        for label, payload in (
+            ("elements", too_many_elements),
+            ("loads", too_many_loads),
+            ("poly", too_many_poly_terms),
+        ):
+            with self.subTest(case=label):
+                status, response = self.raw_post("/api/solve", json.dumps(payload).encode("utf-8"))
+                self.assertEqual(status, 422)
+                self.assertIn("上限", response["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
