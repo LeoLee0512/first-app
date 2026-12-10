@@ -182,3 +182,38 @@ test("mergeResult without expansion keeps the payload and attaches raw", () => {
   assert.equal(merged.raw, payload);
   assert.equal(merged.displacements, payload.displacements);
 });
+
+test("polynomial load keeps its interior intensity under subdivision and rotation", () => {
+  const load = { element: "E1", kind: "polynomial_local", qx_coefficients: [0, -12000, 12000],
+    qy_coefficients: [0, 18, -7, 2] };
+  const model = Geometry.expandModel({ nodes, elements: [rightAngle], elementLoads: [load] });
+  for (const [i, segment] of model.expansion.E1.segments.entries()) {
+    const child = model.elementLoads[i];
+    assert.equal(child.kind, "polynomial_local");
+    for (const t of [0, 0.25, 0.5, 1]) {
+      const expected = Geometry.globalDistributedIntensity(load, nodes[0], nodes[1], (segment.start + t * segment.length) / 5);
+      const actual = Geometry.globalDistributedIntensity(child, segment.from, segment.to, t);
+      assert.ok(Math.hypot(expected.x - actual.x, expected.y - actual.y) < 1e-9);
+    }
+  }
+});
+
+test("generated ids preserve explicitly named nodes and members", () => {
+  const model = Geometry.expandModel({ nodes: [...nodes, { id: "E1.n1", x: 4, y: 2 }],
+    elements: [rightAngle, { id: "E1.s1", node_i: "B", node_j: "E1.n1" }] });
+  for (const items of [model.nodes, model.elements]) assert.equal(new Set(items.map((v) => v.id)).size, items.length);
+  const first = model.expansion.E1.segments[0];
+  assert.notEqual(first.id, "E1.s1");
+  assert.notEqual(model.elements[0].node_j, "E1.n1");
+});
+
+test("two-point paths retain the input geometry and send a straight solver element", () => {
+  const flat = [{ id: "A", x: 0, y: 0 }, { id: "B", x: 2, y: 0 }];
+  for (const geometry of ["right_angle", "freeform"]) {
+    const e = { ...rightAngle, geometry, path: flat };
+    const model = Geometry.expandModel({ nodes: flat, elements: [e] });
+    assert.equal(model.elements[0].geometry, "straight");
+    assert.equal(model.elements[0].id, "E1");
+    assert.equal(e.geometry, geometry);
+  }
+});

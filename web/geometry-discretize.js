@@ -222,7 +222,15 @@
     const nodes = [...(model.nodes || [])];
     const elements = [];
     const elementLoads = [];
-    const expansion = {};
+    const expansion = Object.create(null);
+    const usedNodes = new Set(nodeById.keys());
+    const usedElements = new Set((model.elements || []).map((element) => element.id));
+    function allocate(used, base) {
+      let id = base;
+      for (let suffix = 1; used.has(id); suffix++) id = base + "_" + suffix;
+      used.add(id);
+      return id;
+    }
     const elementById = new Map();
 
     for (const element of model.elements || []) {
@@ -231,13 +239,14 @@
       const nodeJ = nodeById.get(element.node_j);
       const path = nodeI && nodeJ && isDiscretised(element) ? elementPath(element, nodeI, nodeJ) : null;
       if (!path || path.length <= 2) {
-        elements.push({ ...element, parent: element.id });
+        const straight = path?.length === 2 && pathLength(path) > EPSILON;
+        elements.push({ ...element, ...(straight ? { geometry: "straight" } : {}), parent: element.id });
         expansion[element.id] = null;
         continue;
       }
       const nodeIds = [element.node_i];
       for (let index = 1; index < path.length - 1; index += 1) {
-        const id = `${element.id}.n${index}`;
+        const id = allocate(usedNodes, `${element.id}.n${index}`);
         nodes.push({
           id,
           x: path[index].x,
@@ -255,7 +264,7 @@
       let offset = 0;
       for (let index = 0; index < path.length - 1; index += 1) {
         const length = Math.hypot(path[index + 1].x - path[index].x, path[index + 1].y - path[index].y);
-        const id = `${element.id}.s${index + 1}`;
+        const id = allocate(usedElements, `${element.id}.s${index + 1}`);
         const first = index === 0;
         const last = index === path.length - 2;
         elements.push({
@@ -294,13 +303,35 @@
     if (load.kind === "uniform_moment_local") {
       return info.segments.map((segment) => ({ element: segment.id, kind: "uniform_moment_local", mz: load.mz || "0 N*m/m" }));
     }
-    // Chord-local intensities are turned into global components, then into
-    // the local axes of each straight segment; the intensity is sampled at
-    // both segment ends by arc-length ratio and passed as a linear load.
+    // The parent coordinate r equals start + span*t on each child.
+    function restrict(coefficients, start, span) {
+      let terms = [];
+      for (const value of [...(coefficients || [])].reverse()) {
+        const next = Array(terms.length + 1).fill(0);
+        next[0] = toNumber(value, "N/m");
+        terms.forEach((term, i) => {
+          next[i] += start * term;
+          next[i + 1] += span * term;
+        });
+        terms = next;
+      }
+      return terms;
+    }
     const chord = direction(nodeById.get(element.node_i), nodeById.get(element.node_j));
     const total = info.length || 1;
     return info.segments.map((segment) => {
       const dir = direction(segment.from, segment.to);
+      if (load.kind === "polynomial_local") {
+        const start = segment.start / total, span = segment.length / total;
+        const x = restrict(load.qx_coefficients, start, span);
+        const y = restrict(load.qy_coefficients, start, span);
+        const rotated = Array.from({ length: Math.max(x.length, y.length) }, (_, i) => {
+          const v = localToGlobal(chord, x[i] ?? 0, y[i] ?? 0);
+          return globalToLocal(dir, v.x, v.y);
+        });
+        return { element: segment.id, kind: load.kind,
+          qx_coefficients: rotated.map((v) => v.qx), qy_coefficients: rotated.map((v) => v.qy) };
+      }
       const ends = [segment.start / total, (segment.start + segment.length) / total].map((ratio) => {
         const global = localToGlobal(chord, intensityAt(load, "x", ratio), intensityAt(load, "y", ratio));
         return globalToLocal(dir, global.x, global.y);
