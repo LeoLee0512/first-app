@@ -18,6 +18,26 @@ services:
       timeout: 3s
       retries: 10
 
+  db-setup:
+    image: postgres:16-alpine
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGDATABASE: cms
+      PGUSER: cms
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      CMS_DB_PASSWORD: ${CMS_DB_PASSWORD:?set a separate CMS_DB_PASSWORD in .env}
+    volumes:
+      - ./deploy/setup-app-role.sql:/setup-app-role.sql:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        test "$$PGPASSWORD" != "$$CMS_DB_PASSWORD" || { echo "Use separate database passwords" >&2; exit 1; }
+        printf '%s\n' "$$CMS_DB_PASSWORD" "$$CMS_DB_PASSWORD" | psql -X -w -v ON_ERROR_STOP=1 -f /setup-app-role.sql
+
   web:
     build:
       context: .
@@ -26,15 +46,15 @@ services:
         GIT_DIRTY: ${GIT_DIRTY:-unknown}
     restart: unless-stopped
     depends_on:
-      db:
-        condition: service_healthy
+      db-setup:
+        condition: service_completed_successfully
     environment:
       CMS_ENV: production
       CMS_AUTH_SECRET: ${CMS_AUTH_SECRET:?set a random 64-hex secret in .env}
       PGHOST: db
       PGDATABASE: cms
-      PGUSER: cms
-      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      PGUSER: cms_app
+      PGPASSWORD: ${CMS_DB_PASSWORD:?set a separate CMS_DB_PASSWORD in .env}
       CMS_PUBLIC_ORIGIN: ${CMS_PUBLIC_ORIGIN:-https://cms.leomath.cn}
       CMS_TRUSTED_PROXIES: ${CMS_TRUSTED_PROXIES:-docker-gateway}
       CMS_DATA_DIR: /var/lib/cms
