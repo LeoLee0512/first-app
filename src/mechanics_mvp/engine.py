@@ -51,6 +51,8 @@ def solve_with_backend(project: Project, backend: str = "frame2d") -> AnalysisRe
     result = solver.solve(project)
     summary = dict(result.summary)
     if diagnostics is not None:
+        if project.couplings:
+            diagnostics = diagnose_project(project, summary["system"]["coupled_dofs"])
         summary["diagnostics"] = asdict(diagnostics)
     return AnalysisResult(
         displacements=result.displacements,

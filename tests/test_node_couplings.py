@@ -10,6 +10,22 @@ from mechanics_mvp.solver import Frame2DSolver
 
 
 class NodeCouplingTests(unittest.TestCase):
+    def test_redundant_constraint_count_uses_solved_rank(self):
+        from mechanics_mvp.engine import solve_with_backend
+
+        project = Project(
+            nodes=tuple(Node(i, x, 0, (True, True, True)) for i, x in (("A", 0), ("B", 2))),
+            materials=(Material("steel", 200e9),),
+            sections=(Section("s", 0.01, 8e-5),),
+            elements=(Element("E", "A", "B", "steel", "s"),),
+            nodal_loads=(),
+            couplings=(NodeCoupling("A", "B", ("uy",)),),
+        )
+        summary = solve_with_backend(project).summary
+        self.assertEqual(summary["system"]["coupled_dofs"], 0)
+        self.assertEqual(summary["system"]["indeterminacy"], 3)
+        self.assertEqual(summary["diagnostics"]["determinacy_index"], 3)
+
     def test_opposite_moments_on_two_hinge_sides_do_not_cancel(self):
         project = Project(
             nodes=(

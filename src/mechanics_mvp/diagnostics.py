@@ -30,7 +30,7 @@ class ModelDiagnostics:
     issues: list[DiagnosticIssue] = field(default_factory=list)
 
 
-def diagnose_project(project: Project) -> ModelDiagnostics:
+def diagnose_project(project: Project, independent_couplings: int | None = None) -> ModelDiagnostics:
     issues: list[DiagnosticIssue] = []
 
     node_ids = [node.id for node in project.nodes]
@@ -119,7 +119,8 @@ def diagnose_project(project: Project) -> ModelDiagnostics:
     # This is topological screening, not a stiffness-rank stability proof.
     # It does not see truss hinges or moment releases, so it must not be
     # reported as the same judgement as classify_system when those exist.
-    coupled_dof_count = sum(len(coupling.dofs) for coupling in project.couplings)
+    coupled_dof_count = (sum(len(c.dofs) for c in project.couplings)
+                         if independent_couplings is None else independent_couplings)
     determinacy_index = restrained_dof_count + coupled_dof_count + 3 * len(project.elements) - 3 * len(project.nodes)
     index_ignores_hinges = any(
         element.type == "truss" or element.moment_release_i or element.moment_release_j
