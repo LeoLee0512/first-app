@@ -121,4 +121,55 @@ check(() => {
   assert.ok(reportIndex >= 0 && applicationIndex > reportIndex);
 });
 
+check(() => {
+  const unavailableResult = {
+    model: "coupled-rigid-body2d",
+    duration: 1,
+    requestedTimeStep: 0.01,
+    timeStep: 0.01,
+    stepCount: 100,
+    totalSampleCount: 101,
+    totals: {
+      kineticEnergy: 25,
+      potentialEnergy: null,
+      potentialEnergyAvailable: false,
+      mechanicalEnergy: null,
+      momentumX: 10,
+      momentumY: 0,
+      angularMomentum: -7.5,
+      dissipatedEnergy: 0,
+    },
+    objectResults: [
+      {
+        objectId: "D1",
+        name: "圆盘 D1",
+        kineticEnergy: 25,
+        potentialEnergy: null,
+        potentialEnergyAvailable: false,
+        mechanicalEnergy: null,
+        momentum: { x: 10, y: 0 },
+        orbitalAngularMomentum: -5,
+        angularMomentum: -7.5,
+        final: { x: 1, y: 0.5, vx: 10, vy: 0, ax: 0, ay: 0, omega: -20, angularAcceleration: 0, torque: 0 },
+        x0: 0,
+        y0: 0.5,
+        inertia: 0.125,
+      },
+    ],
+    diagnostics: [],
+  };
+  const text = report.buildReportText({
+    objects,
+    fields,
+    forces: [{ id: "A2", targetId: "D1", type: "impulse", x: 3, y: 4 }],
+    result: unavailableResult,
+  });
+  assert.match(text, /系统总势能：不可用/);
+  assert.match(text, /系统机械能：不可用/);
+  assert.doesNotMatch(text, /系统机械能：0 J/);
+  assert.match(text, /势能：不可用/);
+  assert.match(text, /总角动量（含自转）：-7\.5 kg·m\^2\/s/);
+  assert.match(text, /瞬时冲量 J=5 N·s/);
+});
+
 console.log(`dynamics-report: ${checks} checks passed`);

@@ -238,6 +238,10 @@ check(() => {
       }),
     (error) => error.code === "CONTACT_SUBSTEP_LIMIT" && error.requiredSubsteps > 16
   );
+
+  // A lone body with no ground has nothing to collide with, so it must not subdivide into hundreds of substeps.
+  const lone = circle("lone", 0, 0, 1000, 0);
+  assert.equal(contact.computeAdaptiveSubsteps([lone], [], 1, { maxSubsteps: 16 }), 1);
 });
 
 console.log(`dynamics-contact: ${checks} checks passed`);

@@ -452,4 +452,125 @@ check(() => {
   close(model.objects[0].position.x, 1);
 });
 
+check(() => {
+  // Rolling disk down an incline to a stop:
+  // 1) World angle must integrate continuously and stay non-zero after stopping (not jump to 0 via omega * t);
+  // 2) Rolling right on normalSide=+1 rotates clockwise (negative world angle & omega);
+  // 3) Spin angular momentum has the same sign as orbital angular momentum when rolling right above origin.
+  const rollingStop = project({
+    simulation: { duration: 2, timeStep: 0.01 },
+    objects: [
+      body("D1", {
+        geometry: { kind: "circle", sizeA: 0.4, sizeB: 0.2, sizeC: 0.05, collisionRadius: 0.2 },
+        massProperties: { mass: 1, charge: 0, inertia: 0.02 },
+        initialState: { x: 0, y: 1, vx: 0, vy: 0, theta: 0.3, omega: 0 },
+        contact: { enabled: false },
+      }),
+    ],
+    fields: [{ id: "F1", kind: "gravity", magnitude: 9.81, angle: -90, rangeType: "global" }],
+    tracks: [
+      {
+        id: "T1",
+        kind: "incline",
+        start: { x: 0, y: 1 },
+        end: { x: 1.5, y: 0 },
+        endpointBehavior: "stop",
+        rolling: true,
+        contact: { restitution: 0, staticFriction: 0.5, dynamicFriction: 0.3, damping: 0 },
+      },
+    ],
+    constraints: [{ id: "C1", bodyId: "D1", trackId: "T1", rolling: true }],
+  });
+  const result = world.simulateProject(rollingStop);
+  const item = result.objectResults[0];
+  const trackLength = Math.hypot(1.5, -1);
+  // Rolling clockwise through arc length L reduces CCW world angle by L / R:
+  close(item.final.omega, 0, 1e-12);
+  close(item.final.angle, 0.3 - trackLength / 0.2, 1e-3);
+
+  // Constant-acceleration rolling check before arrival:
+  const horizontalRolling = project({
+    simulation: { duration: 1, timeStep: 0.01 },
+    objects: [
+      body("D1", {
+        geometry: { kind: "circle", sizeA: 1, sizeB: 0.5, sizeC: 0.1, collisionRadius: 0.5 },
+        massProperties: { mass: 1, charge: 0, inertia: 0.125 },
+        initialState: { x: 0, y: 1, vx: 0, vy: 0, theta: 0, omega: 0 },
+        contact: { enabled: false },
+      }),
+    ],
+    fields: [
+      { id: "F0", kind: "gravity", magnitude: 10, angle: -90, rangeType: "global" },
+      { id: "F1", kind: "gravity", magnitude: 3, angle: 0, rangeType: "global" },
+    ],
+    tracks: [
+      {
+        id: "T1",
+        kind: "line",
+        start: { x: 0, y: 1 },
+        end: { x: 10, y: 1 },
+        endpointBehavior: "open",
+        rolling: true,
+        contact: { restitution: 0, staticFriction: 1, dynamicFriction: 0.8, damping: 0 },
+      },
+    ],
+    constraints: [{ id: "C1", bodyId: "D1", trackId: "T1", rolling: true }],
+  });
+  const rolled = world.simulateProject(horizontalRolling).objectResults[0];
+  // a = (2/3)*3 = 2 m/s^2 => s(1) = 1 m, v(1) = 2 m/s, world omega = -4 rad/s, world angle = -2 rad
+  close(rolled.final.x, 1, 1e-4);
+  close(rolled.final.omega, -4, 1e-4);
+  close(rolled.final.angle, -2, 1e-4);
+  close(rolled.final.ax, 2, 1e-4);
+  close(rolled.orbitalAngularMomentum, -2, 1e-4);
+  close(rolled.angularMomentum, -2 + 0.125 * -4, 1e-4);
+});
+
+check(() => {
+  // Coupled solver:
+  // 1) Sampled acceleration must include continuous applied forces at t=0 and t>0;
+  // 2) Lorentz force must be populated in coupled/variable-field mode;
+  // 3) Adaptive substep diagnostics must be deduplicated across many steps.
+  const coupled = project({
+    simulation: { duration: 0.5, timeStep: 0.01, maxSubsteps: 512 },
+    objects: [
+      body("A", {
+        massProperties: { mass: 2, charge: 3, inertia: 0.25 },
+        initialState: { x: -5, y: 2, vx: 20, vy: 0, theta: 0, omega: 0 },
+        contact: { enabled: true, restitution: 1, staticFriction: 0, dynamicFriction: 0, damping: 0 },
+      }),
+    ],
+    fields: [
+      {
+        id: "B1",
+        kind: "magnetic",
+        magnitude: 2,
+        magneticDirection: "out",
+        rangeType: "global",
+      },
+    ],
+    forces: [
+      {
+        id: "F1",
+        targetId: "A",
+        type: "continuous",
+        x: 10,
+        y: 0,
+        start: 0,
+        duration: 1,
+        applicationPoint: { frame: "local", x: 0, y: 0 },
+      },
+    ],
+    grounds: [{ id: "G1", normal: { x: 0, y: 1 }, offset: -100 }],
+  });
+  const result = world.simulateProject(coupled);
+  const item = result.objectResults[0];
+  // At t=0: vx=20, vy=0, F_applied=(10,0), F_B = q*(vy*Bz, -vx*Bz) = (0, -120) => ax=5, ay=-60
+  close(item.samples[0].ax, 5, 1e-9);
+  close(item.samples[0].ay, -60, 1e-9);
+  assert.ok(item.lorentzForce && Math.hypot(item.lorentzForce.x, item.lorentzForce.y) > 1);
+  const substepDiagnostics = result.diagnostics.filter((d) => d.code === "adaptive_contact_substeps");
+  assert.equal(substepDiagnostics.length, 1);
+});
+
 console.log(`dynamics-world: ${checks} checks passed`);

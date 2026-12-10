@@ -180,7 +180,7 @@
     return { constant, variable };
   }
 
-  function accelerationFor(body, parts, preparedFields, time) {
+  function accelerationFor(body, parts, preparedFields, time, forces = []) {
     const state = bodyState(body, time);
     const constantAcceleration = DynamicsCore.accelerationAt(
       state,
@@ -199,10 +199,42 @@
           charge: parts.charge,
         })
       : { x: 0, y: 0 };
+    const applied = activeContinuousForce(forces, time);
     return {
-      x: finite(constantAcceleration.x) + finite(variableAcceleration.x),
-      y: finite(constantAcceleration.y) + finite(variableAcceleration.y),
+      x: finite(constantAcceleration.x) + finite(variableAcceleration.x) + applied.x / parts.mass,
+      y: finite(constantAcceleration.y) + finite(variableAcceleration.y) + applied.y / parts.mass,
     };
+  }
+
+  function electromagneticForceForState(state, charge, preparedFields) {
+    const constantForce = DynamicsCore.electromagneticForceAt(
+      state,
+      { charge: finite(charge) },
+      preparedFields.constant
+    );
+    let fx = finite(constantForce.x);
+    let fy = finite(constantForce.y);
+    if (Math.abs(finite(charge)) > 1e-18 && preparedFields.variable.length) {
+      const context = {
+        t: finite(state.t),
+        x: finite(state.x),
+        y: finite(state.y),
+        vx: finite(state.vx),
+        vy: finite(state.vy),
+      };
+      for (const entry of preparedFields.variable) {
+        if (!DynamicsCore.pointInField(state, entry.source)) continue;
+        const evaluated = entry.program.evaluate(context);
+        if (evaluated.kind === "electric") {
+          fx += charge * finite(evaluated.x);
+          fy += charge * finite(evaluated.y);
+        } else if (evaluated.kind === "magnetic") {
+          fx += charge * context.vy * finite(evaluated.z);
+          fy -= charge * context.vx * finite(evaluated.z);
+        }
+      }
+    }
+    return { x: fx, y: fy };
   }
 
   function activeContinuousForce(forces, time) {
@@ -378,6 +410,7 @@
       momentum,
       angularMomentum: DynamicsRigidBody.angularMomentum(body),
       orbitalAngularMomentum: parts.mass * (final.x * final.vy - final.y * final.vx),
+      lorentzForce: electromagneticForceForState(final, parts.charge, preparedFields),
       angularVelocity: final.angularVelocity,
       angle: final.angle,
       sizeA: parts.sizeA,
@@ -458,17 +491,30 @@
         }
       : undefined;
     const material = trackSpec.contact || trackSpec.material || {};
+    const isDisk = Boolean(constraint.rolling || trackSpec.rolling);
+    const omegaSign = -track.normalSide;
+    const hasExplicitOmega =
+      rawObject?.initialState?.omega !== undefined ||
+      rawObject?.omega0 !== undefined ||
+      rawObject?.angularVelocity !== undefined ||
+      (objectForces || []).some((force) => force.type === "impulse");
+    const initialTrackOmega = isDisk
+      ? hasExplicitOmega
+        ? omegaSign * finite(initialBody.angularVelocity)
+        : undefined
+      : 0;
     const simulation = DynamicsTracks.simulateTrackMotion({
       track,
       body: {
-        type: constraint.rolling || trackSpec.rolling ? "solid-disk" : "particle",
+        type: isDisk ? "solid-disk" : "particle",
         mass: parts.mass,
         radius: parts.collisionRadius,
       },
       initialState: {
         s: initialS,
         speed: initialSpeed,
-        omega: initialBody.angularVelocity,
+        omega: initialTrackOmega,
+        theta: 0,
         sliding: constraint.initialState?.sliding,
       },
       gravity: constantAcceleration,
@@ -480,23 +526,42 @@
       restitution: finite(material.restitution),
       endpointBehavior: endpointBehavior(trackSpec.endpointBehavior),
     });
+    const initialWorldAngle = finite(initialBody.angle);
     const samples = simulation.samples.map((sample) => {
       const frame = track.frameAt(finite(sample.s));
       const point = framePoint(frame);
       const direction = frame.tangent || track.tangentAt(finite(sample.s));
+      const normal = frame.normal || track.normalAt(finite(sample.s));
+      const curvature = finite(frame.curvature);
       const speed = finite(sample.v ?? sample.velocity ?? sample.speed);
+      const tangentialAcc = finite(sample.acceleration);
+      const centripetalAcc = speed * speed * curvature;
+      const ax = tangentialAcc * finite(direction.x) + centripetalAcc * finite(normal.x);
+      const ay = tangentialAcc * finite(direction.y) + centripetalAcc * finite(normal.y);
+      const worldAngle = initialWorldAngle + (isDisk ? omegaSign * finite(sample.rollAngle) : 0);
+      const worldOmega = isDisk ? omegaSign * finite(sample.omega) : 0;
+      const worldAlpha = isDisk ? omegaSign * finite(sample.angularAcceleration) : 0;
       return {
         ...sample,
         x: finite(point.x),
         y: finite(point.y),
         vx: speed * finite(direction.x),
         vy: speed * finite(direction.y),
-        angle: finite(sample.angle ?? finite(sample.omega) * finite(sample.t)),
-        theta: finite(sample.angle ?? finite(sample.omega) * finite(sample.t)),
-        angularVelocity: finite(sample.omega),
+        ax,
+        ay,
+        angle: worldAngle,
+        theta: worldAngle,
+        omega: worldOmega,
+        angularVelocity: worldOmega,
+        angularAcceleration: worldAlpha,
       };
     });
     const final = samples[samples.length - 1];
+    const effectiveInertia = isDisk
+      ? finite(parts.inertia ?? DynamicsTracks.solidDiskInertia(parts.mass, parts.collisionRadius))
+      : 0;
+    const orbitalAngularMomentum =
+      parts.mass * (finite(final.x) * finite(final.vy) - finite(final.y) * finite(final.vx));
     return {
       objectId: parts.id,
       name: parts.name,
@@ -504,11 +569,13 @@
       dynamicsModel: "track-constrained2d",
       mass: parts.mass,
       charge: parts.charge,
-      x0: parts.x,
-      y0: parts.y,
+      x0: samples[0]?.x ?? parts.x,
+      y0: samples[0]?.y ?? parts.y,
       vx0: samples[0]?.vx ?? parts.vx,
       vy0: samples[0]?.vy ?? parts.vy,
-      inertia: parts.inertia ?? DynamicsTracks.solidDiskInertia(parts.mass, parts.collisionRadius),
+      ax: final.ax,
+      ay: final.ay,
+      inertia: effectiveInertia,
       collisionRadius: parts.collisionRadius,
       samples,
       final,
@@ -521,10 +588,9 @@
         ? null
         : finite(simulation.energy?.final?.mechanical ?? simulation.final?.energy?.mechanical),
       momentum: { x: parts.mass * final.vx, y: parts.mass * final.vy },
-      angularMomentum:
-        parts.mass * (finite(final.x) * finite(final.vy) - finite(final.y) * finite(final.vx)) +
-        finite(parts.inertia ?? DynamicsTracks.solidDiskInertia(parts.mass, parts.collisionRadius)) *
-          finite(final.angularVelocity),
+      orbitalAngularMomentum,
+      angularMomentum: orbitalAngularMomentum + effectiveInertia * finite(final.angularVelocity),
+      lorentzForce: electromagneticForceForState(final, parts.charge, preparedFields),
       angularVelocity: finite(final.angularVelocity),
       angle: finite(final.angle),
       track: {
@@ -617,7 +683,10 @@
       const parts = partsById.get(String(body.id));
       if (!contactMode || parts.contact?.enabled === false) return false;
       if (!new Set(["particle", "circle"]).has(parts.kind)) {
-        throw new Error(`对象 ${parts.id} 的几何 ${parts.kind} 尚未实现碰撞。`);
+        if (parts.contact?.enabled === true) {
+          throw new Error(`对象 ${parts.id} 的几何 ${parts.kind} 尚未实现碰撞。`);
+        }
+        return false;
       }
       return true;
     });
@@ -625,7 +694,11 @@
     for (const [id, body] of bodyById) initialImpulse(body, forcesByBody.get(id));
 
     const samplesById = new Map();
-    for (const [id, body] of bodyById) samplesById.set(id, [bodyState(body, 0)]);
+    for (const [id, body] of bodyById) {
+      samplesById.set(id, [
+        bodyState(body, 0, accelerationFor(body, partsById.get(id), preparedFields, 0, forcesByBody.get(id))),
+      ]);
+    }
     const initialTotals = totalsForBodies(bodies);
     const diagnostics = [];
     if (preparedFields.variable.length) {
@@ -633,6 +706,16 @@
         level: "info",
         code: "variable_field_potential_unavailable",
         message: "变化场未声明标量势函数，势能和机械能输出标记为不可用，不使用预览幅值替代。",
+      });
+    } else if (
+      preparedFields.constant.some(
+        (field) => (field.kind === "gravity" || field.kind === "electric") && field.rangeType !== "global"
+      )
+    ) {
+      diagnostics.push({
+        level: "warning",
+        code: "finite_field_potential_reference",
+        message: "当前存在有限区域重力场或电场，势能参考在边界处不连续，机械能仅作局部估算。",
       });
     }
     if (trackResults.some((result) => result.track?.energy?.available === false)) {
@@ -643,14 +726,18 @@
       });
     }
     const contactEvents = [];
+    const hasCollisionCandidates =
+      contactBodies.length >= 2 || (contactBodies.length >= 1 && (project.grounds || []).length > 0);
     let totalSubsteps = 0;
+    let adaptiveStepCount = 0;
+    let maxSubstepsUsed = 1;
     let dissipatedEnergy = 0;
     let time = 0;
 
     while (time < duration - 1e-12 && bodies.length) {
       const step = Math.min(timeStep, duration - time);
       let substeps = 1;
-      if (contactBodies.length) {
+      if (hasCollisionCandidates) {
         substeps = DynamicsContact.computeAdaptiveSubsteps(contactBodies, project.grounds || [], step, {
           maxSubsteps: limits.maxSubsteps,
           maxTravelFraction: project.simulation.maxTravelFraction ?? 0.25,
@@ -674,11 +761,8 @@
       }
       totalSubsteps += substeps;
       if (substeps > 1) {
-        diagnostics.push({
-          level: "info",
-          code: "adaptive_contact_substeps",
-          message: `接触步长被细分为 ${substeps} 个子步以限制高速穿透。`,
-        });
+        adaptiveStepCount += 1;
+        maxSubstepsUsed = Math.max(maxSubstepsUsed, substeps);
       }
       const substep = step / substeps;
       for (let substepIndex = 0; substepIndex < substeps; substepIndex += 1) {
@@ -719,8 +803,17 @@
       time += step;
       for (const [id, body] of bodyById) {
         const parts = partsById.get(id);
-        samplesById.get(id).push(bodyState(body, time, accelerationFor(body, parts, preparedFields, time)));
+        samplesById
+          .get(id)
+          .push(bodyState(body, time, accelerationFor(body, parts, preparedFields, time, forcesByBody.get(id))));
       }
+    }
+    if (adaptiveStepCount > 0) {
+      diagnostics.push({
+        level: "info",
+        code: "adaptive_contact_substeps",
+        message: `共 ${adaptiveStepCount} 个时间步启用了自适应接触细分（单步最多 ${maxSubstepsUsed} 个子步）以限制高速穿透。`,
+      });
     }
 
     const objectResults = bodies.map((body) => {

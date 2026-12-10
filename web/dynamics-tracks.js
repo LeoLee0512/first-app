@@ -791,6 +791,7 @@
       v: state.v,
       speed: Math.abs(state.v),
       omega: state.omega,
+      rollAngle: state.theta ?? 0,
       rollingConstraintError: body.type === "solid-disk" ? state.v - body.radius * state.omega : 0,
       normalForce: dynamics?.normalForce ?? 0,
       frictionForce: dynamics?.frictionForce ?? 0,
@@ -861,7 +862,8 @@
         ? "sliding"
         : "rolling";
     }
-    let state = { s: initialS, v: initialVelocity, omega: initialOmega, mode };
+    const initialTheta = optionalFinite(initial.theta ?? config.initialTheta, 0, "initialState.theta");
+    let state = { s: initialS, v: initialVelocity, omega: initialOmega, theta: initialTheta, mode };
     if (body.type === "solid-disk" && mode === "rolling") state = enforceRolling(state, body);
     const conservative = conservativeAcceleration(config);
     const samples = [];
@@ -900,6 +902,7 @@
         s: clamp(state.s + state.v * step / 2 + currentDynamics.acceleration * step * step / 8, 0, track.length),
         v: state.v + currentDynamics.acceleration * step / 2,
         omega: state.omega + currentDynamics.angularAcceleration * step / 2,
+        theta: state.theta + state.omega * (step / 2) + currentDynamics.angularAcceleration * (step * step / 8),
         mode: state.mode,
       };
       let midpointDynamics = dynamicsAt(track, body, material, config, midpointState, time + step / 2);
@@ -920,6 +923,7 @@
         s: state.s + state.v * step + midpointDynamics.acceleration * step * step / 2,
         v: state.v + midpointDynamics.acceleration * step,
         omega: state.omega + midpointDynamics.angularAcceleration * step,
+        theta: state.theta + state.omega * step + midpointDynamics.angularAcceleration * step * step / 2,
         mode: midpointDynamics.mode === "sliding" ? "sliding" : state.mode,
       };
       if (body.type === "solid-disk") {
@@ -950,6 +954,7 @@
           s: boundary,
           v: state.v + midpointDynamics.acceleration * hitTime,
           omega: state.omega + midpointDynamics.angularAcceleration * hitTime,
+          theta: state.theta + state.omega * hitTime + midpointDynamics.angularAcceleration * hitTime * hitTime / 2,
           mode: candidate.mode,
         };
         if (body.type === "solid-disk" && hitState.mode === "rolling") hitState.omega = hitState.v / body.radius;

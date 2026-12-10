@@ -471,6 +471,7 @@
     if (!(step > 0)) throw new RangeError("timeStep must be greater than zero.");
     const bodies = rawBodies.map(assertSupportedCollisionBody);
     const grounds = (rawGrounds || []).map(normalizeGround);
+    if (bodies.length < 2 && grounds.length === 0) return 1;
     const fraction = finiteNumber(options.maxTravelFraction, "maxTravelFraction", 0.25);
     if (!(fraction > 0 && fraction <= 1)) throw new RangeError("maxTravelFraction must be in the range (0, 1].");
     const maximum = positiveInteger(options.maxSubsteps, "maxSubsteps", 512);

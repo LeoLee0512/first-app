@@ -91,11 +91,27 @@
       `单对象积分步数：${result.stepCount}，总样本数：${result.totalSampleCount}`,
     ];
     if (enabled.has("kinetic")) lines.push(`系统总动能：${formatNumber(result.totals?.kineticEnergy)} J`);
+    const totalsPotentialAvailable =
+      result.totals?.potentialEnergyAvailable !== false &&
+      result.totals?.potentialEnergy !== null &&
+      result.totals?.potentialEnergy !== undefined;
+    const totalsMechanicalAvailable =
+      result.totals?.potentialEnergyAvailable !== false &&
+      result.totals?.mechanicalEnergy !== null &&
+      result.totals?.mechanicalEnergy !== undefined;
     if (enabled.has("potential")) {
-      lines.push(`系统总势能：${formatNumber(result.totals?.potentialEnergy)} J（坐标原点为零势能参考）`);
+      lines.push(
+        totalsPotentialAvailable
+          ? `系统总势能：${formatNumber(result.totals?.potentialEnergy)} J（坐标原点为零势能参考）`
+          : "系统总势能：不可用（含变化场或非保守外力）"
+      );
     }
     if (enabled.has("total_energy")) {
-      lines.push(`系统机械能：${formatNumber(result.totals?.mechanicalEnergy)} J`);
+      lines.push(
+        totalsMechanicalAvailable
+          ? `系统机械能：${formatNumber(result.totals?.mechanicalEnergy)} J`
+          : "系统机械能：不可用（含变化场或非保守外力）"
+      );
     }
     if (enabled.has("momentum")) {
       lines.push(
@@ -115,14 +131,27 @@
     }
     for (const item of result.objectResults) {
       lines.push("", `${item.name || item.objectId}：`);
+      const itemPotentialAvailable =
+        item.potentialEnergyAvailable !== false && item.potentialEnergy !== null && item.potentialEnergy !== undefined;
+      const itemMechanicalAvailable =
+        item.potentialEnergyAvailable !== false &&
+        item.mechanicalEnergy !== null &&
+        item.mechanicalEnergy !== undefined;
       if (enabled.has("kinetic")) lines.push(`  动能：${formatNumber(item.kineticEnergy)} J`);
-      if (enabled.has("potential")) lines.push(`  势能：${formatNumber(item.potentialEnergy)} J`);
-      if (enabled.has("total_energy")) lines.push(`  机械能：${formatNumber(item.mechanicalEnergy)} J`);
+      if (enabled.has("potential")) {
+        lines.push(itemPotentialAvailable ? `  势能：${formatNumber(item.potentialEnergy)} J` : "  势能：不可用");
+      }
+      if (enabled.has("total_energy")) {
+        lines.push(itemMechanicalAvailable ? `  机械能：${formatNumber(item.mechanicalEnergy)} J` : "  机械能：不可用");
+      }
       if (enabled.has("momentum")) {
         lines.push(`  动量：(${formatNumber(item.momentum?.x)}, ${formatNumber(item.momentum?.y)}) kg·m/s`);
       }
       if (enabled.has("angular_momentum")) {
         lines.push(`  关于全局原点的轨道角动量 Lz：${formatNumber(item.orbitalAngularMomentum)} kg·m^2/s`);
+        if (coupled && Number.isFinite(Number(item.angularMomentum))) {
+          lines.push(`  关于全局原点的总角动量（含自转）：${formatNumber(item.angularMomentum)} kg·m^2/s`);
+        }
       }
       if (enabled.has("lorentz_force")) {
         lines.push(
@@ -260,16 +289,26 @@
     const lines = ["外力定义"];
     if (!forces.length) return lines.concat("- 无外加作用力。", "");
     for (const force of forces) {
+      const fx = finiteNumber(force.x);
+      const fy = finiteNumber(force.y);
+      const magnitude =
+        force.magnitude !== undefined && force.magnitude !== null ? finiteNumber(force.magnitude) : Math.hypot(fx, fy);
+      const angle =
+        force.angle !== undefined && force.angle !== null
+          ? finiteNumber(force.angle)
+          : magnitude > 1e-12
+            ? Math.atan2(fy, fx) * (180 / Math.PI)
+            : 0;
       if (force.type === "impulse") {
         lines.push(
-          `- ${force.id || "未编号作用"}: 目标=${force.targetId}，瞬时冲量 J=${formatNumber(force.magnitude)} N·s，` +
-            `分量=(${formatNumber(force.x)}, ${formatNumber(force.y)}) N·s，方向角=${formatNumber(force.angle)}°`
+          `- ${force.id || "未编号作用"}: 目标=${force.targetId}，瞬时冲量 J=${formatNumber(magnitude)} N·s，` +
+            `分量=(${formatNumber(fx)}, ${formatNumber(fy)}) N·s，方向角=${formatNumber(angle)}°`
         );
       } else {
         const duration = finiteNumber(force.duration) > 0 ? `${formatNumber(force.duration)} s` : "持续至求解结束";
         lines.push(
-          `- ${force.id || "未编号作用"}: 目标=${force.targetId}，持续力 F=${formatNumber(force.magnitude)} N，` +
-            `分量=(${formatNumber(force.x)}, ${formatNumber(force.y)}) N，开始=${formatNumber(force.start)} s，持续=${duration}`
+          `- ${force.id || "未编号作用"}: 目标=${force.targetId}，持续力 F=${formatNumber(magnitude)} N，` +
+            `分量=(${formatNumber(fx)}, ${formatNumber(fy)}) N，开始=${formatNumber(force.start)} s，持续=${duration}`
         );
       }
       const point = force.applicationPoint;
