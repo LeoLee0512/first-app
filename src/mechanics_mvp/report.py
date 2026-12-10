@@ -7,6 +7,7 @@ import binascii
 import math
 import re
 import struct
+from dataclasses import replace
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -201,7 +202,6 @@ def merge_discretized_for_report(
         )
 
     merged_element_loads: list[ElementLoad] = []
-    seen_parent_distributed: set[tuple[str, str]] = set()
     for load in project.element_loads:
         mapped = segment_to_parent.get(load.element)
         if mapped is None:
@@ -222,28 +222,9 @@ def merge_discretized_for_report(
                 )
             )
             continue
-        key = (parent_id, load.kind)
-        if key in seen_parent_distributed:
-            continue
-        seen_parent_distributed.add(key)
-        merged_element_loads.append(
-            ElementLoad(
-                element=parent_id,
-                kind=load.kind,
-                fx=load.fx,
-                fy=load.fy,
-                fz=load.fz,
-                mz=load.mz,
-                qx=load.qx,
-                qy=load.qy,
-                qx_i=load.qx_i,
-                qx_j=load.qx_j,
-                qy_i=load.qy_i,
-                qy_j=load.qy_j,
-                qx_coefficients=load.qx_coefficients,
-                qy_coefficients=load.qy_coefficients,
-            )
-        )
+        # A distributed load is defined on its own segment and in that segment's axes.
+        interval = f"{parent_id} [s={_fmt(seg_start)}–{_fmt(seg_start + seg_len)} m]"
+        merged_element_loads.append(replace(load, element=interval))
 
     merged_displacements = {
         node_id: values for node_id, values in result.displacements.items() if node_id not in generated_nodes

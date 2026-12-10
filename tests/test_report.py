@@ -278,6 +278,7 @@ class ReportTests(unittest.TestCase):
                 "nodes": [{"node": "N2", "fx": "-6 kN"}],
                 "elements": [
                     {"element": "E1.s1", "kind": "uniform_moment_local", "mz": "2 kN*m/m"},
+                    {"element": "E1.s1", "kind": "uniform_moment_local", "mz": "1 kN*m/m"},
                     {"element": "E1.s2", "kind": "uniform_moment_local", "mz": "2 kN*m/m"},
                 ],
             },
@@ -299,6 +300,9 @@ class ReportTests(unittest.TestCase):
 
         self.assertIn("杆件 E1: N1->N2", extracted)
         self.assertIn("j 端弯矩释放", extracted)
+        self.assertEqual(extracted.count("杆件荷载 E1 [s=0–3 m]"), 2)
+        self.assertEqual(extracted.count("杆件荷载 E1 [s=3–5 m]"), 1)
+        self.assertIn("m=1 kN", extracted)
         self.assertNotIn("E1.s1", extracted)
         self.assertNotIn("E1.s2", extracted)
         self.assertNotIn("E1.n1", extracted)
