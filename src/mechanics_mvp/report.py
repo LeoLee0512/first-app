@@ -25,7 +25,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Image as ReportImage
 from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer
 
-from .models import AnalysisResult, ElementLoad, Project
+from .models import AnalysisResult, Element, ElementLoad, Project
 
 
 OPTION_LABELS = {
@@ -85,9 +85,274 @@ MAX_REPORT_IMAGE_BYTES = 4 * 1024 * 1024
 MAX_REPORT_IMAGE_DIMENSION = 4096
 
 
-def build_report_text(project: Project, result: AnalysisResult, *, options: list[str] | None = None) -> str:
+_GEOMETRY_LABELS = {
+    "right_angle": "直角杆件",
+    "arc": "弧形杆件",
+    "freeform": "任意形状杆件",
+    "tee": "T形杆件",
+    "straight": "直杆",
+}
+
+
+def merge_discretized_for_report(
+    project: Project,
+    result: AnalysisResult,
+    expansion: Any,
+) -> tuple[Project, AnalysisResult, list[str]]:
+    """Collapse frontend-discretized curved/bent sub-elements back to parent members for reporting."""
+
+    if not isinstance(expansion, dict) or not expansion:
+        return project, result, []
+
+    elements_by_id = {element.id: element for element in project.elements}
+    nodes_by_id = {node.id: node for node in project.nodes}
+    valid_expansions: dict[str, dict[str, Any]] = {}
+    generated_nodes: set[str] = set()
+    segment_to_parent: dict[str, tuple[str, float, float, float]] = {}
+
+    for parent_id, raw_item in expansion.items():
+        if not isinstance(parent_id, str) or not parent_id or not isinstance(raw_item, dict):
+            continue
+        node_ids = raw_item.get("nodeIds")
+        segments = raw_item.get("segments")
+        if (
+            not isinstance(node_ids, list)
+            or len(node_ids) < 3
+            or not all(isinstance(nid, str) and nid in nodes_by_id for nid in node_ids)
+            or not isinstance(segments, list)
+            or len(segments) < 2
+        ):
+            continue
+        parsed_segments: list[tuple[str, float, float]] = []
+        ok = True
+        for seg in segments:
+            if not isinstance(seg, dict):
+                ok = False
+                break
+            seg_id = seg.get("id")
+            try:
+                seg_start = float(seg.get("start", 0.0))
+                seg_len = float(seg.get("length", 0.0))
+            except (TypeError, ValueError):
+                ok = False
+                break
+            if (
+                not isinstance(seg_id, str)
+                or seg_id not in elements_by_id
+                or seg_id in segment_to_parent
+                or not math.isfinite(seg_start)
+                or not math.isfinite(seg_len)
+                or seg_len <= 0
+            ):
+                ok = False
+                break
+            parsed_segments.append((seg_id, seg_start, seg_len))
+        if not ok:
+            continue
+        first_el = elements_by_id[parsed_segments[0][0]]
+        last_el = elements_by_id[parsed_segments[-1][0]]
+        if first_el.node_i != node_ids[0] or last_el.node_j != node_ids[-1]:
+            continue
+        try:
+            total_length = float(raw_item.get("length", sum(item[2] for item in parsed_segments)))
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(total_length) or total_length <= 0:
+            continue
+        valid_expansions[parent_id] = {
+            "geometry": str(raw_item.get("geometry", "freeform")),
+            "length": total_length,
+            "node_ids": node_ids,
+            "segments": parsed_segments,
+        }
+        generated_nodes.update(node_ids[1:-1])
+        for seg_id, seg_start, seg_len in parsed_segments:
+            segment_to_parent[seg_id] = (parent_id, seg_start, seg_len, total_length)
+
+    if not valid_expansions:
+        return project, result, []
+
+    merged_nodes = tuple(node for node in project.nodes if node.id not in generated_nodes)
+    merged_elements: list[Element] = []
+    emitted_parents: set[str] = set()
+    for element in project.elements:
+        mapped = segment_to_parent.get(element.id)
+        if mapped is None:
+            merged_elements.append(element)
+            continue
+        parent_id = mapped[0]
+        if parent_id in emitted_parents:
+            continue
+        emitted_parents.add(parent_id)
+        info = valid_expansions[parent_id]
+        first_seg = elements_by_id[info["segments"][0][0]]
+        last_seg = elements_by_id[info["segments"][-1][0]]
+        merged_elements.append(
+            Element(
+                id=parent_id,
+                node_i=first_seg.node_i,
+                node_j=last_seg.node_j,
+                material=first_seg.material,
+                section=first_seg.section,
+                type=first_seg.type,
+                moment_release_i=first_seg.moment_release_i,
+                moment_release_j=last_seg.moment_release_j,
+            )
+        )
+
+    merged_element_loads: list[ElementLoad] = []
+    seen_parent_distributed: set[tuple[str, str]] = set()
+    for load in project.element_loads:
+        mapped = segment_to_parent.get(load.element)
+        if mapped is None:
+            merged_element_loads.append(load)
+            continue
+        parent_id, seg_start, seg_len, total_length = mapped
+        if load.kind == "point_global":
+            parent_ratio = (seg_start + float(load.ratio or 0.0) * seg_len) / total_length
+            merged_element_loads.append(
+                ElementLoad(
+                    element=parent_id,
+                    kind="point_global",
+                    ratio=max(0.0, min(1.0, parent_ratio)),
+                    fx=load.fx,
+                    fy=load.fy,
+                    fz=load.fz,
+                    mz=load.mz,
+                )
+            )
+            continue
+        key = (parent_id, load.kind)
+        if key in seen_parent_distributed:
+            continue
+        seen_parent_distributed.add(key)
+        merged_element_loads.append(
+            ElementLoad(
+                element=parent_id,
+                kind=load.kind,
+                fx=load.fx,
+                fy=load.fy,
+                fz=load.fz,
+                mz=load.mz,
+                qx=load.qx,
+                qy=load.qy,
+                qx_i=load.qx_i,
+                qx_j=load.qx_j,
+                qy_i=load.qy_i,
+                qy_j=load.qy_j,
+                qx_coefficients=load.qx_coefficients,
+                qy_coefficients=load.qy_coefficients,
+            )
+        )
+
+    merged_displacements = {
+        node_id: values for node_id, values in result.displacements.items() if node_id not in generated_nodes
+    }
+    merged_end_forces: dict[str, dict[str, float]] = {
+        element_id: values
+        for element_id, values in result.element_end_forces.items()
+        if element_id not in segment_to_parent
+    }
+    merged_diagrams: dict[str, list[dict[str, float]]] = {
+        element_id: rows
+        for element_id, rows in result.element_diagrams.items()
+        if element_id not in segment_to_parent
+    }
+    discretisation_notes: list[str] = []
+    for parent_id, info in valid_expansions.items():
+        first_forces = result.element_end_forces.get(info["segments"][0][0], {})
+        last_forces = result.element_end_forces.get(info["segments"][-1][0], {})
+        merged_end_forces[parent_id] = {
+            "n_i": float(first_forces.get("n_i", 0.0)),
+            "v_i": float(first_forces.get("v_i", 0.0)),
+            "m_i": float(first_forces.get("m_i", 0.0)),
+            "n_j": float(last_forces.get("n_j", 0.0)),
+            "v_j": float(last_forces.get("v_j", 0.0)),
+            "m_j": float(last_forces.get("m_j", 0.0)),
+        }
+        rows: list[dict[str, float]] = []
+        total_length = info["length"]
+        for seg_id, seg_start, _seg_len in info["segments"]:
+            for row in result.element_diagrams.get(seg_id, []):
+                x_val = seg_start + float(row.get("x", 0.0))
+                rows.append(
+                    {
+                        **row,
+                        "x": x_val,
+                        "ratio": x_val / total_length if total_length > 0 else 0.0,
+                    }
+                )
+        merged_diagrams[parent_id] = rows
+        label = _GEOMETRY_LABELS.get(info["geometry"], info["geometry"])
+        discretisation_notes.append(
+            f"- 曲线/折线离散：{parent_id}（{label}，沿路径离散为 {len(info['segments'])} 段直杆求解，总弧长 {_fmt(total_length)} m）"
+        )
+
+    merged_summary = dict(result.summary)
+    dangerous = []
+    for section in result.summary.get("dangerous_sections", []):
+        if not isinstance(section, dict):
+            continue
+        mapped = segment_to_parent.get(str(section.get("element", "")))
+        if mapped is None:
+            dangerous.append(section)
+            continue
+        parent_id, seg_start, _seg_len, total_length = mapped
+        x_val = seg_start + float(section.get("x", 0.0))
+        dangerous.append(
+            {
+                **section,
+                "element": parent_id,
+                "x": x_val,
+                "ratio": x_val / total_length if total_length > 0 else 0.0,
+            }
+        )
+    merged_summary["dangerous_sections"] = dangerous
+
+    removed_joints = len(generated_nodes)
+    removed_members = sum(len(info["segments"]) - 1 for info in valid_expansions.values())
+    if isinstance(merged_summary.get("system"), dict):
+        system = dict(merged_summary["system"])
+        if "joints" in system and "members" in system and removed_joints == removed_members:
+            system["joints"] = max(0, int(system["joints"]) - removed_joints)
+            system["members"] = max(0, int(system["members"]) - removed_members)
+        merged_summary["system"] = system
+    if isinstance(merged_summary.get("diagnostics"), dict):
+        diag = dict(merged_summary["diagnostics"])
+        diag["node_count"] = len(merged_nodes)
+        diag["element_count"] = len(merged_elements)
+        merged_summary["diagnostics"] = diag
+
+    merged_project = Project(
+        nodes=merged_nodes,
+        materials=project.materials,
+        sections=project.sections,
+        elements=tuple(merged_elements),
+        nodal_loads=project.nodal_loads,
+        element_loads=tuple(merged_element_loads),
+        metadata=project.metadata,
+        couplings=project.couplings,
+    )
+    merged_result = AnalysisResult(
+        displacements=merged_displacements,
+        reactions=result.reactions,
+        element_end_forces=merged_end_forces,
+        element_diagrams=merged_diagrams,
+        summary=merged_summary,
+    )
+    return merged_project, merged_result, discretisation_notes
+
+
+def build_report_text(
+    project: Project,
+    result: AnalysisResult,
+    *,
+    options: list[str] | None = None,
+    expansion: Any = None,
+) -> str:
     """Build a concise engineering report without exposing raw JSON."""
 
+    project, result, discretisation_notes = merge_discretized_for_report(project, result, expansion)
     selected = [item for item in (options or []) if item in OPTION_LABELS]
     enabled = lambda name: not selected or name in selected
     spatial = result.summary.get("analysis_dimension") == 3
@@ -113,6 +378,7 @@ def build_report_text(project: Project, result: AnalysisResult, *, options: list
         f"- 杆件数：{len(project.elements)}",
         f"- 节点荷载数：{len(project.nodal_loads)}",
         f"- 杆件荷载数：{len(project.element_loads)}",
+        *discretisation_notes,
         "",
     ]
 
@@ -291,8 +557,9 @@ def build_report_pdf(
     *,
     images: dict[str, Any] | None = None,
     options: list[str] | None = None,
+    expansion: Any = None,
 ) -> bytes:
-    return build_text_report_pdf(build_report_text(project, result, options=options), images=images)
+    return build_text_report_pdf(build_report_text(project, result, options=options, expansion=expansion), images=images)
 
 
 def build_text_report_pdf(

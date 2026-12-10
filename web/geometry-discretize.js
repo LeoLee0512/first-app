@@ -405,6 +405,22 @@
       const item = info[parent];
       return item ? item.segments.every((segment) => zero.has(segment.id)) : zero.has(parent);
     });
+    const remainingDisplacements = Object.entries(merged.displacements);
+    if (remainingDisplacements.length) {
+      let maxTranslation = { node: remainingDisplacements[0][0], value: 0 };
+      let maxRotation = { node: remainingDisplacements[0][0], value: 0 };
+      for (const [nodeId, values] of remainingDisplacements) {
+        const translation = Math.hypot(Number(values?.ux || 0), Number(values?.uy || 0), Number(values?.uz || 0));
+        const rotation =
+          values?.rx !== undefined || values?.ry !== undefined
+            ? Math.hypot(Number(values?.rx || 0), Number(values?.ry || 0), Number(values?.rz || 0))
+            : Math.abs(Number(values?.rz || 0));
+        if (translation > maxTranslation.value) maxTranslation = { node: nodeId, value: translation };
+        if (rotation > maxRotation.value) maxRotation = { node: nodeId, value: rotation };
+      }
+      if ((payload.summary || {}).max_translation) merged.summary.max_translation = maxTranslation;
+      if ((payload.summary || {}).max_rotation) merged.summary.max_rotation = maxRotation;
+    }
     return merged;
   }
 

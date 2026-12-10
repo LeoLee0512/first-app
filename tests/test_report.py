@@ -251,6 +251,58 @@ class ReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "lines|行数"):
             dynamics_report_payload({"report_text": too_many_lines})
 
+    def test_discretized_curved_member_report_collapses_subnodes_and_subelements(self):
+        from mechanics_mvp.webapp import report_project_payload
+
+        raw_payload = {
+            "metadata": {"name": "canvas_project", "report_scope": "whole"},
+            "materials": [{"id": "steel", "E": "200 GPa"}],
+            "sections": [{"id": "default", "A": "10000 mm^2", "I": "80000000 mm^4"}],
+            "nodes": [
+                {"id": "N1", "x": "0 m", "y": "0 m", "restraints": ["ux", "uy", "rz"]},
+                {"id": "N2", "x": "3 m", "y": "2 m"},
+                {"id": "E1.n1", "x": "3 m", "y": "0 m", "fused": True},
+            ],
+            "elements": [
+                {"id": "E1.s1", "node_i": "N1", "node_j": "E1.n1", "material": "steel", "section": "default"},
+                {
+                    "id": "E1.s2",
+                    "node_i": "E1.n1",
+                    "node_j": "N2",
+                    "material": "steel",
+                    "section": "default",
+                    "moment_release_j": True,
+                },
+            ],
+            "loads": {
+                "nodes": [{"node": "N2", "fx": "-6 kN"}],
+                "elements": [
+                    {"element": "E1.s1", "kind": "uniform_moment_local", "mz": "2 kN*m/m"},
+                    {"element": "E1.s2", "kind": "uniform_moment_local", "mz": "2 kN*m/m"},
+                ],
+            },
+            "report_expansion": {
+                "E1": {
+                    "geometry": "right_angle",
+                    "length": 5.0,
+                    "nodeIds": ["N1", "E1.n1", "N2"],
+                    "segments": [
+                        {"id": "E1.s1", "start": 0.0, "length": 3.0},
+                        {"id": "E1.s2", "start": 3.0, "length": 2.0},
+                    ],
+                }
+            },
+        }
+        pdf_bytes = report_project_payload(raw_payload)
+        reader = PdfReader(BytesIO(pdf_bytes))
+        extracted = "\n".join(page.extract_text() or "" for page in reader.pages)
+
+        self.assertIn("杆件 E1: N1->N2", extracted)
+        self.assertIn("j 端弯矩释放", extracted)
+        self.assertNotIn("E1.s1", extracted)
+        self.assertNotIn("E1.s2", extracted)
+        self.assertNotIn("E1.n1", extracted)
+
 
 if __name__ == "__main__":
     unittest.main()

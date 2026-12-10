@@ -156,12 +156,16 @@ test("mergeResult concatenates diagrams, takes end forces from first/last segmen
       E9: [{ x: 0, ratio: 0, n: 0, v: 0, m: 0 }],
     },
     summary: {
+      max_translation: { node: "E1.n1", value: Math.hypot(10, 20) },
+      max_rotation: { node: "E1.n1", value: 30 },
       dangerous_sections: [{ element: "E1.s1", x: 0, ratio: 0, moment: 30, abs_moment: 30 }],
       zero_force_elements: ["E9", "E1.s2"],
     },
   };
   const merged = Geometry.mergeResult(payload, expansion);
   assert.deepEqual(Object.keys(merged.displacements).sort(), ["A", "B"]);
+  assert.deepEqual(merged.summary.max_translation, { node: "B", value: Math.hypot(4, 5) });
+  assert.deepEqual(merged.summary.max_rotation, { node: "B", value: 6 });
   assert.deepEqual(merged.element_end_forces.E1, { n_i: 1, v_i: 2, m_i: 3, n_j: 10, v_j: 11, m_j: 12 });
   assert.deepEqual(merged.element_end_forces.E9, payload.element_end_forces.E9);
   assert.deepEqual(merged.element_diagrams.E1.map((row) => [row.x, row.ratio]), [[0, 0], [3, 0.6], [3, 0.6], [5, 1]]);

@@ -2664,9 +2664,10 @@ function translateSolverError(message) {
 }
 
 async function downloadReport() {
+  const reportScope = state.lastScope || "whole";
   let project;
   try {
-    project = buildProject();
+    project = buildProject({ scope: reportScope });
   } catch (error) {
     showToast(String(error.message || error));
     return;
@@ -2679,9 +2680,10 @@ async function downloadReport() {
       metadata: {
         ...project.metadata,
         report_options: state.solveOptions.join(","),
-        report_scope: state.lastScope || "whole",
+        report_scope: reportScope,
       },
       report_options: state.solveOptions,
+      report_expansion: project.expansion || {},
       report_images: {
         model: canvasDataUrl(canvas),
         diagrams: canvasDataUrl(diagramCanvas),

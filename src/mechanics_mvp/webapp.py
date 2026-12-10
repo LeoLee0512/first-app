@@ -173,7 +173,7 @@ def report_project_payload(raw: dict[str, Any]) -> bytes:
         options = [item for item in options.split(",") if item]
     if not isinstance(options, list):
         options = []
-    return build_report_pdf(project, result, images=images, options=options)
+    return build_report_pdf(project, result, images=images, options=options, expansion=raw.get("report_expansion"))
 
 
 def dynamics_report_payload(raw: dict[str, Any]) -> bytes:
