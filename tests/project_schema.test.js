@@ -401,4 +401,51 @@ check(() => {
   assert.throws(() => adapter.loadDynamicsProject(project), /轨道 T1.*不存在的对象 missing/);
 });
 
+check(() => {
+  const project = dynamicsProject();
+  project.objects[0].mass = true;
+  assert.throws(() => adapter.loadDynamicsProject(project), /mass.*有限数值/);
+
+  const blankX = dynamicsProject();
+  blankX.objects[0].x = "   ";
+  assert.throws(() => adapter.loadDynamicsProject(blankX), /x.*有限数值/);
+
+  const nullNu = staticProject();
+  nullNu.materials[0].nu = null;
+  assert.throws(() => adapter.loadStaticProject(nullNu), /nu.*有限数值/);
+
+  const wrongDimension = staticProject();
+  wrongDimension.sections[0].A = "100 kN";
+  assert.throws(() => adapter.loadStaticProject(wrongDimension), /A 无法解析.*量纲/);
+});
+
+check(() => {
+  const project = staticProject();
+  project.nodes.push({ id: "N3", x: "4 m", y: "0 m", restraints: [] });
+  project.couplings = [{ node_i: "N2", node_j: "N3", dofs: ["ux", "uy"] }];
+  const loaded = adapter.loadStaticProject(project);
+  assert.deepEqual(loaded.couplings, [{ node_i: "N2", node_j: "N3", dofs: ["ux", "uy"] }]);
+
+  const badNode = staticProject();
+  badNode.couplings = [{ node_i: "N1", node_j: "N99", dofs: ["ux"] }];
+  assert.throws(() => adapter.loadStaticProject(badNode), /耦合.*N99/);
+
+  const sameNode = staticProject();
+  sameNode.couplings = [{ node_i: "N1", node_j: "N1", dofs: ["ux"] }];
+  assert.throws(() => adapter.loadStaticProject(sameNode), /耦合.*不能相同/);
+
+  const badDof = staticProject();
+  badDof.couplings = [{ node_i: "N1", node_j: "N2", dofs: ["bad"] }];
+  assert.throws(() => adapter.loadStaticProject(badDof), /耦合.*自由度/);
+});
+
+check(() => {
+  const project = dynamicsProject();
+  project.model = "coupled-rigid-body2d";
+  project.objects[0].kind = "rod";
+  delete project.objects[0].contact;
+  const loaded = adapter.loadDynamicsProject(project);
+  assert.equal(loaded.model, "coupled-rigid-body2d");
+});
+
 console.log(`project-schema: ${checks} checks passed`);

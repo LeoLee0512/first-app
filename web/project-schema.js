@@ -25,6 +25,7 @@
     "point_global",
     "uniform_moment_local",
   ]);
+  const STATIC_COUPLING_DOFS = new Set(["ux", "uy", "uz", "rx", "ry", "rz"]);
   const DYNAMICS_OBJECT_KINDS = new Set(["particle", "rod", "circle", "ring", "rectangle", "custom"]);
   const DYNAMICS_FIELD_KINDS = new Set(["gravity", "electric", "magnetic"]);
   const DYNAMICS_RANGE_TYPES = new Set(["global", "rectangle", "circle", "custom"]);
@@ -79,9 +80,18 @@
   }
 
   function assertFiniteNumber(value, label) {
-    const number = Number(value);
-    if (!Number.isFinite(number)) throw new Error(`${label}必须是有限数值。`);
-    return number;
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) throw new Error(`${label}必须是有限数值。`);
+      return value;
+    }
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (!trimmed) throw new Error(`${label}必须是有限数值。`);
+      const number = Number(trimmed);
+      if (!Number.isFinite(number)) throw new Error(`${label}必须是有限数值。`);
+      return number;
+    }
+    throw new Error(`${label}必须是有限数值。`);
   }
 
   function assertPositiveNumber(value, label) {
@@ -340,6 +350,25 @@
     validateDistributedLoadQuantities(load, elementId);
   }
 
+  function validateStaticCoupling(coupling, index, nodeIds) {
+    assertPlainObject(coupling, `自由度耦合第 ${index + 1} 项`);
+    const nodeI = assertId(coupling.node_i, `自由度耦合第 ${index + 1} 项的 node_i`);
+    const nodeJ = assertId(coupling.node_j, `自由度耦合第 ${index + 1} 项的 node_j`);
+    if (!nodeIds.has(nodeI)) throw new Error(`自由度耦合引用了不存在的节点 ${nodeI}（node_i）。`);
+    if (!nodeIds.has(nodeJ)) throw new Error(`自由度耦合引用了不存在的节点 ${nodeJ}（node_j）。`);
+    if (nodeI === nodeJ) throw new Error(`自由度耦合的 node_i 与 node_j 不能相同（${nodeI}）。`);
+    if (coupling.dofs !== undefined && coupling.dofs !== null) {
+      assertArray(coupling.dofs, `自由度耦合第 ${index + 1} 项的 dofs`);
+      if (!coupling.dofs.length) throw new Error(`自由度耦合第 ${index + 1} 项的 dofs 不能为空。`);
+      coupling.dofs.forEach((dof) => {
+        const name = String(dof || "");
+        if (!STATIC_COUPLING_DOFS.has(name)) {
+          throw new Error(`自由度耦合包含不支持的自由度 ${name || "(空)"}。`);
+        }
+      });
+    }
+  }
+
   function validateStaticProject(project) {
     assertPlainObject(project, "静力学工程根对象");
     if (project.schema !== STATIC_SCHEMA) throw new Error(`静力学工程 schema 必须是 ${STATIC_SCHEMA}，实际为 ${String(project.schema)}。`);
@@ -361,6 +390,10 @@
     const { byId: elementById } = validateStaticElements(project.elements, nodeIds, materialIds, sectionIds);
     project.loads.nodes.forEach((load, index) => validateNodalLoad(load, index, nodeIds));
     project.loads.elements.forEach((load, index) => validateElementLoad(load, index, elementById));
+    if (project.couplings !== undefined && project.couplings !== null) {
+      assertArray(project.couplings, "静力学工程 couplings");
+      project.couplings.forEach((coupling, index) => validateStaticCoupling(coupling, index, nodeIds));
+    }
     return project;
   }
 
@@ -735,7 +768,7 @@
     if (project.model === "coupled-rigid-body2d") {
       project.objects.forEach((object) => {
         const kind = String(dynamicsObjectValue(object, "geometry", "kind", "kind") || "");
-        if (object.contact?.enabled !== false && !DYNAMICS_CONTACT_KINDS.has(kind)) {
+        if (object.contact?.enabled === true && !DYNAMICS_CONTACT_KINDS.has(kind)) {
           throw new Error(`耦合动力学对象 ${object.id} 的几何 ${kind} 尚未实现碰撞；请禁用 contact 或改用圆/带半径质点。`);
         }
       });

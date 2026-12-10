@@ -24,5 +24,18 @@ const stress = (moment * extremeFiber) / inertia;
 close(stress, 28.125e6);
 
 assert.throws(() => Units.parseQuantity("10 mystery", "N"), /不支持的单位/);
+assert.throws(() => Units.parseQuantity("10 m", "N"), /量纲不匹配|不兼容/);
+assert.throws(() => Units.parseQuantity("5 s", "kg"), /量纲不匹配|不兼容/);
+assert.throws(() => Units.parseQuantity("100 kN", "m^2"), /量纲不匹配|不兼容/);
+assert.throws(() => Units.parseQuantity("3 kN*m", "N*m/m"), /量纲不匹配|不兼容/);
+assert.throws(() => Units.parseQuantity({ value: "10 m", unit: "m" }, "kg"), /量纲不匹配|不兼容/);
+assert.throws(() => Units.parseQuantity(true, "N"), /无效物理量|布尔/);
+assert.throws(() => Units.parseQuantity({ value: true }, "N"), /无效物理量|布尔/);
+assert.throws(() => Units.parseQuantity([], "N"), /无效物理量/);
+assert.throws(() => Units.parseQuantity("   ", "N"), /无效物理量/);
 
-console.log("frontend-units: 10 checks passed");
+close(Units.parseQuantity("180 deg", "rad"), Math.PI);
+close(Units.parseQuantity("90 °", "rad"), Math.PI / 2);
+assert.equal(Units.parseQuantity("1", "1"), 1);
+
+console.log("frontend-units: 22 checks passed");

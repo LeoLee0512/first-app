@@ -11,9 +11,19 @@
   const DEFAULT_MAX_STEPS = 200_000;
 
   function finiteNumber(value, label) {
-    const numeric = Number(value);
-    if (!Number.isFinite(numeric)) throw new TypeError(`${label} must be a finite number.`);
-    return numeric;
+    if (typeof value === "number") {
+      if (!Number.isFinite(numericOrValue(value))) throw new TypeError(`${label} must be a finite number.`);
+      return value;
+    }
+    if (typeof value === "string" && value.trim() !== "") {
+      const numeric = Number(value.trim());
+      if (Number.isFinite(numeric)) return numeric;
+    }
+    throw new TypeError(`${label} must be a finite number.`);
+  }
+
+  function numericOrValue(value) {
+    return value;
   }
 
   function optionalFinite(value, fallback, label) {

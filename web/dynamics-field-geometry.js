@@ -8,9 +8,15 @@
   const EPSILON = 1e-12;
 
   function finiteNumber(value, label) {
-    const numeric = Number(value);
-    if (!Number.isFinite(numeric)) throw new TypeError(`${label} must be a finite number.`);
-    return numeric;
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) throw new TypeError(`${label} must be a finite number.`);
+      return value;
+    }
+    if (typeof value === "string" && value.trim() !== "") {
+      const numeric = Number(value.trim());
+      if (Number.isFinite(numeric)) return numeric;
+    }
+    throw new TypeError(`${label} must be a finite number.`);
   }
 
   function point(value, label = "point") {
