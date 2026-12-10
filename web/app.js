@@ -199,6 +199,8 @@ const els = {
   nodeCount: document.getElementById("nodeCount"),
   elementCount: document.getElementById("elementCount"),
   loadCount: document.getElementById("loadCount"),
+  staticLoadListCount: document.getElementById("staticLoadListCount"),
+  staticLoadList: document.getElementById("staticLoadList"),
   selectionInfo: document.getElementById("selectionInfo"),
   resultText: document.getElementById("resultText"),
   solveButton: document.getElementById("solveButton"),
@@ -275,6 +277,7 @@ const state = {
   projectMetadata: { name: "canvas_project" },
   projectMaterials: [{ id: "steel", E: "200 GPa", nu: 0.3 }],
   projectSections: [{ id: "default", A: "10000 mm^2", I: "80000000 mm^4" }],
+  projectCouplings: [],
   nodeSeq: 1,
   elementSeq: 1,
   undoStack: [],
@@ -307,6 +310,7 @@ const state = {
     fields: [],
     forces: [],
     grounds: [],
+    savedGrounds: null,
     tracks: [],
     constraints: [],
     simulationSettings: {},
@@ -808,6 +812,16 @@ function snapshot() {
     elements: state.elements,
     loads: state.loads,
     elementLoads: state.elementLoads,
+    projectMetadata: state.projectMetadata,
+    projectMaterials: state.projectMaterials,
+    projectSections: state.projectSections,
+    projectCouplings: state.projectCouplings,
+    toolbar: {
+      solver: els.solverBackend?.value || "frame2d",
+      E: els.materialE?.value || "200 GPa",
+      A: els.sectionA?.value || "10000 mm^2",
+      I: els.sectionI?.value || "80000000 mm^4",
+    },
     nodeSeq: state.nodeSeq,
     elementSeq: state.elementSeq,
   });
@@ -819,6 +833,16 @@ function restore(serialized) {
   state.elements = data.elements || [];
   state.loads = data.loads || [];
   state.elementLoads = data.elementLoads || [];
+  state.projectMetadata = data.projectMetadata || { name: "canvas_project" };
+  state.projectMaterials = data.projectMaterials || [{ id: "steel", E: "200 GPa", nu: 0.3 }];
+  state.projectSections = data.projectSections || [{ id: "default", A: "10000 mm^2", I: "80000000 mm^4" }];
+  state.projectCouplings = data.projectCouplings || [];
+  if (data.toolbar) {
+    if (els.solverBackend && data.toolbar.solver) els.solverBackend.value = data.toolbar.solver;
+    if (els.materialE && data.toolbar.E !== undefined) els.materialE.value = data.toolbar.E;
+    if (els.sectionA && data.toolbar.A !== undefined) els.sectionA.value = data.toolbar.A;
+    if (els.sectionI && data.toolbar.I !== undefined) els.sectionI.value = data.toolbar.I;
+  }
   state.nodeSeq = data.nodeSeq || nextSequence(state.nodes, "N");
   state.elementSeq = data.elementSeq || nextSequence(state.elements, "E");
   state.selected = null;
@@ -832,15 +856,25 @@ function restore(serialized) {
 }
 
 function mutate(change) {
-  state.undoStack.push(snapshot());
+  const previous = snapshot();
+  let outcome;
+  try {
+    outcome = change();
+  } catch (error) {
+    restore(previous);
+    showToast(String(error.message || error));
+    return false;
+  }
+  if (outcome === false) return false;
+  state.undoStack.push(previous);
   if (state.undoStack.length > 100) state.undoStack.shift();
   state.redoStack = [];
-  change();
   state.result = null;
   els.resultText.textContent = "暂无结果";
   renderStructuredResult(null, null, "whole");
   syncUi();
   draw();
+  return true;
 }
 
 function undo() {
@@ -1514,6 +1548,9 @@ function deleteSelection() {
       return true;
     });
     state.elementLoads = state.elementLoads.filter((load) => !elementIds.has(load.element));
+    state.projectCouplings = (state.projectCouplings || []).filter(
+      (coupling) => !nodeIds.has(String(coupling.node_i)) && !nodeIds.has(String(coupling.node_j))
+    );
     clearSelection();
     state.pendingNode = null;
   });
@@ -1579,6 +1616,9 @@ function buildProject(options = {}) {
       nodes: projectNodalLoads(model),
       elements: expanded.elementLoads,
     },
+    ...(Array.isArray(state.projectCouplings) && state.projectCouplings.length
+      ? { couplings: JSON.parse(JSON.stringify(state.projectCouplings)) }
+      : {}),
   };
   Object.defineProperty(project, "expansion", { value: expanded.expansion, enumerable: false });
   Object.defineProperty(project, "scopeElements", { value: model.scopeElements, enumerable: false });
@@ -1708,25 +1748,44 @@ function importProject(rawProject) {
   }
   const nextElementLoads = project.loads.elements
     .filter((load) => String(load.kind) !== "point_global")
-    .map((load) => ({
-      element: String(load.element),
-      kind: String(load.kind),
-      qx: quantityToText(load.qx, "N/m"),
-      qy: quantityToText(load.qy, "N/m"),
-      qx_i: quantityToText(load.qx_i, "N/m"),
-      qx_j: quantityToText(load.qx_j, "N/m"),
-      qy_i: quantityToText(load.qy_i, "N/m"),
-      qy_j: quantityToText(load.qy_j, "N/m"),
-      qx_coefficients: (load.qx_coefficients || []).map((item) => quantityToText(item, "N/m")),
-      qy_coefficients: (load.qy_coefficients || []).map((item) => quantityToText(item, "N/m")),
-    }));
+    .map((load) => {
+      const kind = String(load.kind);
+      if (kind === "uniform_moment_local") {
+        return {
+          element: String(load.element),
+          kind,
+          mz: quantityToText(load.mz, "N*m/m"),
+        };
+      }
+      return {
+        element: String(load.element),
+        kind,
+        qx: quantityToText(load.qx, "N/m"),
+        qy: quantityToText(load.qy, "N/m"),
+        qx_i: quantityToText(load.qx_i, "N/m"),
+        qx_j: quantityToText(load.qx_j, "N/m"),
+        qy_i: quantityToText(load.qy_i, "N/m"),
+        qy_j: quantityToText(load.qy_j, "N/m"),
+        qx_coefficients: (load.qx_coefficients || []).map((item) => quantityToText(item, "N/m")),
+        qy_coefficients: (load.qy_coefficients || []).map((item) => quantityToText(item, "N/m")),
+      };
+    });
   const nextMetadata = JSON.parse(JSON.stringify(project.metadata || {}));
   const nextMaterials = JSON.parse(JSON.stringify(project.materials));
   const nextSections = JSON.parse(JSON.stringify(project.sections));
+  const nextCouplings = JSON.parse(JSON.stringify(project.couplings || []));
   const nextSolver = String(project.solver || project.metadata?.solver || "frame2d");
   const nextMaterialE = nextMaterials[0]?.E;
   const nextSectionA = nextSections[0]?.A;
   const nextSectionI = nextSections[0]?.I;
+
+  const hasPriorStaticState =
+    state.nodes.length > 0 || state.elements.length > 0 || state.loads.length > 0 || state.elementLoads.length > 0;
+  if (hasPriorStaticState) {
+    state.undoStack.push(snapshot());
+    if (state.undoStack.length > 100) state.undoStack.shift();
+  }
+  state.redoStack = [];
 
   state.nodes = nextNodes;
   state.elements = nextElements;
@@ -1735,6 +1794,7 @@ function importProject(rawProject) {
   state.projectMetadata = nextMetadata;
   state.projectMaterials = nextMaterials;
   state.projectSections = nextSections;
+  state.projectCouplings = nextCouplings;
   state.nodeSeq = nextSequence(nextNodes, "N");
   state.elementSeq = nextSequence(nextElements, "E");
   state.selected = null;
@@ -1743,8 +1803,6 @@ function importProject(rawProject) {
   state.result = null;
   els.resultText.textContent = "暂无结果";
   renderStructuredResult(null, null, "whole");
-  state.undoStack = [];
-  state.redoStack = [];
   els.solverBackend.value = nextSolver;
   if (!els.solverBackend.value) els.solverBackend.value = "frame2d";
   if (nextMaterialE !== undefined) els.materialE.value = quantityToText(nextMaterialE, "Pa");
@@ -1833,6 +1891,7 @@ function buildEditableProject() {
       y: `${node.y} m`,
       restraints: restraintsToList(node.restraints),
       support: node.support || { type: "free", angle: 0, mode: "free" },
+      support_angle: supportAngleOf(node),
       fused: Boolean(node.fused),
     })),
     elements: state.elements.map((element, index) => ({
@@ -1846,6 +1905,9 @@ function buildEditableProject() {
       curvature: Number(element.curvature || 0),
       arcAngle: Number(element.arcAngle || 45),
       teeDepth: element.teeDepth || "0.35 m",
+      ...(Array.isArray(element.path) && element.path.length
+        ? { path: element.path.map((point) => ({ x: Number(point.x), y: Number(point.y) })) }
+        : {}),
       sectionParams: element.sectionParams || {},
       moment_release_i: Boolean(element.moment_release_i),
       moment_release_j: Boolean(element.moment_release_j),
@@ -1859,6 +1921,9 @@ function buildEditableProject() {
           .map((load) => ({ ...load, kind: "point_global" })),
       ],
     },
+    ...(Array.isArray(state.projectCouplings) && state.projectCouplings.length
+      ? { couplings: JSON.parse(JSON.stringify(state.projectCouplings)) }
+      : {}),
   };
 }
 
@@ -1907,12 +1972,36 @@ function setSelectedElementReleases(changedEnd) {
   });
 }
 
+function elementArcLength(element) {
+  const nodeI = getNode(element?.node_i);
+  const nodeJ = getNode(element?.node_j);
+  if (!nodeI || !nodeJ) return 0;
+  if (GeometryDiscretize.isDiscretised(element)) {
+    const path = GeometryDiscretize.elementPath(element, nodeI, nodeJ);
+    const len = GeometryDiscretize.pathLength(path);
+    if (len > 0) return len;
+  }
+  return Math.hypot(nodeJ.x - nodeI.x, nodeJ.y - nodeI.y);
+}
+
 function setSelectedElementShapeProperties() {
   const element = selectedElement();
   if (!element) return;
+  const nextTeeDepth = els.teeDepth.value || "0.35 m";
+  const nextCurvature = Number(els.elementCurvature.value || 0);
+  if (!Number.isFinite(nextCurvature)) {
+    showToast("曲率必须是有限数值。");
+    return;
+  }
+  try {
+    quantityToNumber(nextTeeDepth, "m");
+  } catch (error) {
+    showToast(String(error.message || error));
+    return;
+  }
   mutate(() => {
-    element.curvature = Number(els.elementCurvature.value || 0);
-    element.teeDepth = els.teeDepth.value || "0.35 m";
+    element.curvature = nextCurvature;
+    element.teeDepth = nextTeeDepth;
   });
 }
 
@@ -1924,17 +2013,44 @@ function setSelectedElementLength() {
   }
   const nodeI = getNode(element.node_i);
   const nodeJ = getNode(element.node_j);
-  const length = quantityToNumber(els.elementLength.value, "m");
-  if (!nodeI || !nodeJ || length <= 0) {
+  let length;
+  try {
+    length = quantityToNumber(els.elementLength.value, "m");
+  } catch (error) {
+    showToast(String(error.message || error));
+    return;
+  }
+  if (!nodeI || !nodeJ || !Number.isFinite(length) || length <= 0) {
     showToast("杆件长度必须大于 0。");
     return;
   }
   mutate(() => {
+    const currentArc = elementArcLength(element);
+    if (elementGeometryOf(element) === "freeform" && Array.isArray(element.path) && element.path.length > 1 && currentArc > 1e-9) {
+      const ratio = length / currentArc;
+      element.path = element.path.map((pt) => ({
+        x: Number((nodeI.x + (pt.x - nodeI.x) * ratio).toFixed(4)),
+        y: Number((nodeI.y + (pt.y - nodeI.y) * ratio).toFixed(4)),
+      }));
+      const last = element.path[element.path.length - 1];
+      nodeJ.x = last.x;
+      nodeJ.y = last.y;
+      return;
+    }
+    const baseLength = GeometryDiscretize.isDiscretised(element) && currentArc > 1e-9
+      ? currentArc
+      : Math.hypot(nodeJ.x - nodeI.x, nodeJ.y - nodeI.y);
     const dx = nodeJ.x - nodeI.x;
     const dy = nodeJ.y - nodeI.y;
-    const current = Math.hypot(dx, dy) || 1;
-    nodeJ.x = Number((nodeI.x + (dx / current) * length).toFixed(4));
-    nodeJ.y = Number((nodeI.y + (dy / current) * length).toFixed(4));
+    const chord = Math.hypot(dx, dy);
+    if (baseLength > 1e-9 && chord > 1e-9) {
+      const scale = length / baseLength;
+      nodeJ.x = Number((nodeI.x + dx * scale).toFixed(4));
+      nodeJ.y = Number((nodeI.y + dy * scale).toFixed(4));
+    } else {
+      nodeJ.x = Number((nodeI.x + length).toFixed(4));
+      nodeJ.y = Number(nodeI.y.toFixed(4));
+    }
   });
 }
 
@@ -1958,62 +2074,73 @@ function setLoadDirection(direction) {
 }
 
 function applyCurrentLoad(hitNode = null, hitElement = null, screenPoint = null) {
-  if (state.loadMode === "distributed_moment") {
-    const element = hitElement || (state.selected && state.selected.type === "element" ? getElement(state.selected.id) : null);
-    if (!element) {
-      showToast("均布力偶需要点选一根杆件。");
-      return;
+  try {
+    if (state.loadMode === "distributed_moment") {
+      const element = hitElement || (state.selected && state.selected.type === "element" ? getElement(state.selected.id) : null);
+      if (!element) {
+        showToast("均布力偶需要点选一根杆件。");
+        return false;
+      }
+      if (solverElementType(element) === "truss") {
+        showToast("桁架杆只能在节点处承受外荷载，不能施加均布力偶。");
+        return false;
+      }
+      const intensity = quantityToNumber(els.distributedMoment.value || "0 N*m/m", "N*m/m");
+      if (!Number.isFinite(intensity) || Math.abs(intensity) < 1e-12) {
+        showToast("均布力偶强度不能为 0。");
+        return false;
+      }
+      state.elementLoads.push(makeDistributedMomentLoad(element, intensity));
+      setSelection("element", element.id);
+      return true;
     }
-    if (solverElementType(element) === "truss") {
-      showToast("桁架杆只能在节点处承受外荷载，不能施加均布力偶。");
-      return;
-    }
-    const intensity = quantityToNumber(els.distributedMoment.value || "0 N*m/m", "N*m/m");
-    if (!Number.isFinite(intensity) || Math.abs(intensity) < 1e-12) {
-      showToast("均布力偶强度不能为 0。");
-      return;
-    }
-    state.elementLoads.push(makeDistributedMomentLoad(element, intensity));
-    setSelection("element", element.id);
-    return;
-  }
 
-  if (state.loadMode === "concentrated" || state.loadMode === "point_moment") {
-    const node = hitNode || (state.selected && state.selected.type === "node" ? getNode(state.selected.id) : null);
-    if (node) {
-      const load = state.loadMode === "point_moment" ? makePointMomentLoad(node.id) : makeConcentratedLoad(node.id);
+    if (state.loadMode === "concentrated" || state.loadMode === "point_moment") {
+      const node = hitNode || (state.selected && state.selected.type === "node" ? getNode(state.selected.id) : null);
+      if (node) {
+        const load = state.loadMode === "point_moment" ? makePointMomentLoad(node.id) : makeConcentratedLoad(node.id);
+        state.loads.push(load);
+        setSelection("node", node.id);
+        return true;
+      }
+      const element = hitElement || (state.selected && state.selected.type === "element" ? getElement(state.selected.id) : null);
+      if (!element) {
+        showToast("集中力或集中力偶需要点选节点或杆件上的任意位置。");
+        return false;
+      }
+      if (solverElementType(element) === "truss") {
+        showToast("桁架杆只能在节点处承受外荷载；请在荷载位置插入节点并拆分杆件。");
+        return false;
+      }
+      const ratio = screenPoint ? elementRatioAtScreen(element, screenPoint) : 0.5;
+      const load =
+        state.loadMode === "point_moment"
+          ? makeElementPointMomentLoad(element.id, ratio)
+          : makeElementPointLoad(element.id, ratio);
       state.loads.push(load);
-      setSelection("node", node.id);
-      return;
+      setSelection("element", element.id);
+      return true;
     }
+
     const element = hitElement || (state.selected && state.selected.type === "element" ? getElement(state.selected.id) : null);
     if (!element) {
-      showToast("集中力或集中力偶需要点选节点或杆件上的任意位置。");
-      return;
+      showToast("分布荷载需要点选一根杆件。");
+      return false;
     }
-    if (solverElementType(element) === "truss") {
-      showToast("桁架杆只能在节点处承受外荷载；请在荷载位置插入节点并拆分杆件。");
-      return;
-    }
-    const ratio = screenPoint ? elementRatioAtScreen(element, screenPoint) : 0.5;
-    const load = state.loadMode === "point_moment" ? makeElementPointMomentLoad(element.id, ratio) : makeElementPointLoad(element.id, ratio);
-    state.loads.push(load);
+    const load = makeDistributedLoad(element);
+    state.elementLoads.push(load);
     setSelection("element", element.id);
-    return;
+    return true;
+  } catch (error) {
+    showToast(String(error.message || error));
+    return false;
   }
-
-  const element = hitElement || (state.selected && state.selected.type === "element" ? getElement(state.selected.id) : null);
-  if (!element) {
-    showToast("分布荷载需要点选一根杆件。");
-    return;
-  }
-  const load = makeDistributedLoad(element);
-  state.elementLoads.push(load);
-  setSelection("element", element.id);
 }
 
 function makeConcentratedLoad(nodeId) {
   const magnitude = Math.abs(quantityToNumber(els.pointLoadMagnitude.value, "N"));
+  const momentText = els.pointLoadMoment.value || "0 N*m";
+  quantityToNumber(momentText, "N*m");
   const angle = Number(els.pointLoadAngle.value || 0) * (Math.PI / 180);
   const fx = magnitude * Math.cos(angle);
   const fy = magnitude * Math.sin(angle);
@@ -2021,21 +2148,25 @@ function makeConcentratedLoad(nodeId) {
     node: nodeId,
     fx: formatQuantity(fx, "N"),
     fy: formatQuantity(fy, "N"),
-    mz: els.pointLoadMoment.value || "0 N*m",
+    mz: momentText,
   };
 }
 
 function makePointMomentLoad(nodeId) {
+  const momentText = els.pointMomentOnly.value || "0 N*m";
+  quantityToNumber(momentText, "N*m");
   return {
     node: nodeId,
     fx: "0 N",
     fy: "0 N",
-    mz: els.pointMomentOnly.value || "0 N*m",
+    mz: momentText,
   };
 }
 
 function makeElementPointLoad(elementId, ratio) {
   const magnitude = Math.abs(quantityToNumber(els.pointLoadMagnitude.value, "N"));
+  const momentText = els.pointLoadMoment.value || "0 N*m";
+  quantityToNumber(momentText, "N*m");
   const angle = Number(els.pointLoadAngle.value || 0) * (Math.PI / 180);
   const fx = magnitude * Math.cos(angle);
   const fy = magnitude * Math.sin(angle);
@@ -2045,18 +2176,20 @@ function makeElementPointLoad(elementId, ratio) {
     ratio: Number(Math.max(0, Math.min(1, ratio)).toFixed(4)),
     fx: formatQuantity(fx, "N"),
     fy: formatQuantity(fy, "N"),
-    mz: els.pointLoadMoment.value || "0 N*m",
+    mz: momentText,
   };
 }
 
 function makeElementPointMomentLoad(elementId, ratio) {
+  const momentText = els.pointMomentOnly.value || "0 N*m";
+  quantityToNumber(momentText, "N*m");
   return {
     kind: "element_point",
     element: elementId,
     ratio: Number(Math.max(0, Math.min(1, ratio)).toFixed(4)),
     fx: "0 N",
     fy: "0 N",
-    mz: els.pointMomentOnly.value || "0 N*m",
+    mz: momentText,
   };
 }
 
@@ -2086,11 +2219,14 @@ function makeDistributedMomentLoad(element, intensity) {
 function makeDistributedLoad(element) {
   const shape = els.distributedShape.value;
   if (shape === "custom") {
+    const coefficients = splitCoefficients(els.distributedCoefficients.value);
+    if (!coefficients.length) throw new Error("请输入至少一个多项式荷载系数。");
+    coefficients.forEach((item) => quantityToNumber(item, "N/m"));
     return {
       element: element.id,
       kind: "polynomial_local",
       qx_coefficients: [],
-      qy_coefficients: splitCoefficients(els.distributedCoefficients.value),
+      qy_coefficients: coefficients,
     };
   }
 
@@ -2187,6 +2323,31 @@ async function solveFromDialog() {
   await solveProject(scope);
 }
 
+async function readApiJsonOrError(response, fallbackMessage) {
+  const contentType = String(response.headers?.get?.("content-type") || "").toLowerCase();
+  if (contentType.includes("application/json")) {
+    try {
+      return await response.json();
+    } catch (_error) {
+      // Fall through to status message if declared JSON is malformed.
+    }
+  } else if (typeof response.text === "function") {
+    const rawText = await response.text();
+    try {
+      return JSON.parse(rawText);
+    } catch (_error) {
+      return { error: `${fallbackMessage}（HTTP ${response.status}）` };
+    }
+  } else if (typeof response.json === "function") {
+    try {
+      return await response.json();
+    } catch (_error) {
+      return { error: `${fallbackMessage}（HTTP ${response.status}）` };
+    }
+  }
+  return { error: `${fallbackMessage}（HTTP ${response.status}）` };
+}
+
 async function solveProject(scope = "whole") {
   let project;
   try {
@@ -2202,8 +2363,8 @@ async function solveProject(scope = "whole") {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(project),
     });
-    const payload = await response.json();
-    if (!response.ok) throw new Error(translateSolverError(payload.error || "求解失败。"));
+    const payload = await readApiJsonOrError(response, "求解服务响应异常");
+    if (!response.ok) throw new Error(translateSolverError(payload?.error || `求解失败（HTTP ${response.status}）。`));
     state.result = GeometryDiscretize.mergeResult(payload, project.expansion);
     state.expansion = project.expansion || {};
     state.scopeElements = project.scopeElements || null;
@@ -2640,10 +2801,12 @@ function systemJudgementText(payload) {
   if (!system || !Number.isFinite(Number(system.degrees_of_freedom))) return "后端未提供体系判断";
   const W = Number(system.degrees_of_freedom);
   const hinges = Number(system.hinged_connections || 0);
+  const coupled = Number(system.coupled_dofs || 0);
   const pins = Number(system.pin_joints || 0);
   let count = `W = 3×${system.joints} − 3×${system.members}`;
   if (hinges) count += ` + ${hinges}（铰接端）`;
   count += ` − ${system.restraints}（约束）`;
+  if (coupled) count += ` − ${coupled}（耦合自由度）`;
   if (pins) count += ` − ${pins}（全铰节点）`;
   count += ` = ${W}`;
   if (system.classification === "unstable") return `几何可变体系（常变），${count}`;
@@ -2695,8 +2858,8 @@ async function downloadReport() {
       body: JSON.stringify(reportProject),
     });
     if (!response.ok) {
-      const payload = await response.json();
-      throw new Error(payload.error || "导出失败。");
+      const payload = await readApiJsonOrError(response, "导出失败");
+      throw new Error(translateSolverError(payload?.error || `导出失败（HTTP ${response.status}）。`));
     }
     const blob = await response.blob();
     const link = document.createElement("a");
@@ -2720,6 +2883,74 @@ function canvasDataUrl(target) {
   }
 }
 
+function formatStaticLoadSummary(load, isElementDistributed = false) {
+  if (!isElementDistributed) {
+    const target = load.element ? `${load.element} (${Number(load.ratio ?? 0.5).toFixed(2)}L)` : load.node;
+    return `集中 · ${target} · (${load.fx || "0 N"}, ${load.fy || "0 N"}, ${load.mz || "0 N*m"})`;
+  }
+  if (load.kind === "uniform_moment_local") {
+    return `均布力偶 · ${load.element} · m=${load.mz || "0 N*m/m"}`;
+  }
+  if (load.kind === "uniform_local") {
+    return `均布力 · ${load.element} · (${load.qx || "0 N/m"}, ${load.qy || "0 N/m"})`;
+  }
+  if (load.kind === "linear_local") {
+    return `线性分布 · ${load.element} · qy=${load.qy_i || "0 N/m"}→${load.qy_j || "0 N/m"}`;
+  }
+  return `多项式分布 · ${load.element}`;
+}
+
+function renderStaticLoadList() {
+  const totalLoads = state.loads.length + state.elementLoads.length;
+  if (els.staticLoadListCount) els.staticLoadListCount.textContent = String(totalLoads);
+  if (!els.staticLoadList) return;
+  const rows = [
+    ...state.loads.map((load, index) =>
+      createDynamicsSceneRow({
+        id: `point:${index}`,
+        text: formatStaticLoadSummary(load, false),
+        color: "#e87a74",
+        kind: "static-load",
+      })
+    ),
+    ...state.elementLoads.map((load, index) =>
+      createDynamicsSceneRow({
+        id: `dist:${index}`,
+        text: formatStaticLoadSummary(load, true),
+        color: "#e3a857",
+        kind: "static-load",
+      })
+    ),
+  ];
+  replaceDynamicsSceneList(els.staticLoadList, rows, "暂无已施加荷载");
+}
+
+function deleteStaticLoadByKey(key) {
+  const [group, rawIndex] = String(key || "").split(":");
+  const index = Number(rawIndex);
+  if (!Number.isInteger(index) || index < 0) return;
+  if (group === "point" && index < state.loads.length) {
+    mutate(() => {
+      state.loads.splice(index, 1);
+    });
+  } else if (group === "dist" && index < state.elementLoads.length) {
+    mutate(() => {
+      state.elementLoads.splice(index, 1);
+    });
+  }
+}
+
+function selectStaticLoadTargetByKey(key) {
+  const [group, rawIndex] = String(key || "").split(":");
+  const index = Number(rawIndex);
+  if (!Number.isInteger(index) || index < 0) return;
+  const load = group === "point" ? state.loads[index] : group === "dist" ? state.elementLoads[index] : null;
+  if (!load) return;
+  if (load.node && getNode(load.node)) setSelection("node", load.node);
+  else if (load.element && getElement(load.element)) setSelection("element", load.element);
+  draw();
+}
+
 function syncUi() {
   els.nodeCount.textContent = String(state.nodes.filter((node) => !node.fused).length);
   els.elementCount.textContent = String(state.elements.length);
@@ -2727,6 +2958,7 @@ function syncUi() {
   els.undoButton.disabled = state.undoStack.length === 0;
   els.redoButton.disabled = state.redoStack.length === 0;
   els.deleteButton.disabled = !state.selected && !state.selection.nodes.length && !state.selection.elements.length;
+  renderStaticLoadList();
   syncSelectionInfo();
 }
 
@@ -2763,9 +2995,7 @@ function syncSelectionInfo() {
   }
   if (state.selected && state.selected.type === "element") {
     const element = getElement(state.selected.id);
-    const nodeI = getNode(element.node_i);
-    const nodeJ = getNode(element.node_j);
-    const length = Math.hypot(nodeJ.x - nodeI.x, nodeJ.y - nodeI.y);
+    const length = elementArcLength(element);
     const load = state.elementLoads.find((item) => item.element === element.id);
     els.elementType.value = element.type || "frame";
     const canReleaseMoment = solverElementType(element) === "frame";
@@ -2884,10 +3114,40 @@ function syncDynamicsSizeLabels() {
   els.dynamicsSizeCLabel.textContent = labels[2];
 }
 
+function syncDynamicsWorldModel() {
+  const needsCoupled =
+    state.dynamics.objects.some(
+      (item) => Boolean(item.rigid) || item.dynamicsModel === "rigid-body2d" || item.contact?.enabled === true
+    ) ||
+    (state.dynamics.grounds || []).length > 0 ||
+    (state.dynamics.tracks || []).length > 0 ||
+    (state.dynamics.constraints || []).length > 0 ||
+    (state.dynamics.fields || []).some((field) => Boolean(field.variation || field.expression)) ||
+    (state.dynamics.forces || []).some((force) => {
+      const pt = force.applicationPoint;
+      return Boolean(pt && (pt.frame === "world" || Math.abs(Number(pt.x || 0)) > 1e-12 || Math.abs(Number(pt.y || 0)) > 1e-12));
+    });
+  if (needsCoupled) state.dynamics.model = "coupled-rigid-body2d";
+  else state.dynamics.model = "independent-particle2d";
+}
+
 function dynamicsObjectFromControls(kind, world, path = null) {
-  const id = `D${state.dynamics.objectSeq++}`;
   const rigid = els.dynamicsRigidToggle.checked;
   const sizeB = Math.max(Math.abs(dynamicsValue(els.dynamicsSizeB, "m")), 1e-6);
+  const vx0 = dynamicsValue(els.dynamicsVx0, "m/s");
+  const vy0 = dynamicsValue(els.dynamicsVy0, "m/s");
+  const mass = Math.max(dynamicsValue(els.dynamicsMass, "kg"), 1e-9);
+  const density = Math.max(dynamicsValue(els.dynamicsDensity, "kg/m^3"), 0);
+  const charge = dynamicsValue(els.dynamicsCharge, "C");
+  const sizeA = Math.max(Math.abs(dynamicsValue(els.dynamicsSizeA, "m")), 1e-6);
+  const sizeC = Math.max(Math.abs(dynamicsValue(els.dynamicsSizeC, "m")), 1e-6);
+  const materialE = Math.max(dynamicsValue(els.dynamicsMaterialE, "Pa"), 0);
+  const theta0 = Number(els.dynamicsTheta0.value || 0);
+  const omega0 = Number(els.dynamicsOmega0.value || 0);
+  if (!Number.isFinite(theta0) || !Number.isFinite(omega0)) {
+    throw new Error("初始角度和角速度必须是有限数值。");
+  }
+  const id = `D${state.dynamics.objectSeq++}`;
   if (rigid) state.dynamics.model = "coupled-rigid-body2d";
   return {
     id,
@@ -2896,15 +3156,15 @@ function dynamicsObjectFromControls(kind, world, path = null) {
     kind,
     x: world.x,
     y: world.y,
-    vx0: dynamicsValue(els.dynamicsVx0, "m/s"),
-    vy0: dynamicsValue(els.dynamicsVy0, "m/s"),
-    mass: Math.max(dynamicsValue(els.dynamicsMass, "kg"), 1e-9),
-    density: Math.max(dynamicsValue(els.dynamicsDensity, "kg/m^3"), 0),
-    charge: dynamicsValue(els.dynamicsCharge, "C"),
-    sizeA: Math.max(Math.abs(dynamicsValue(els.dynamicsSizeA, "m")), 1e-6),
+    vx0,
+    vy0,
+    mass,
+    density,
+    charge,
+    sizeA,
     sizeB,
-    sizeC: Math.max(Math.abs(dynamicsValue(els.dynamicsSizeC, "m")), 1e-6),
-    materialE: Math.max(dynamicsValue(els.dynamicsMaterialE, "Pa"), 0),
+    sizeC,
+    materialE,
     rigid,
     theta0: Number(els.dynamicsTheta0.value || 0),
     omega0: Number(els.dynamicsOmega0.value || 0),
@@ -2950,32 +3210,51 @@ function syncDynamicsObjectControls(object) {
 function updateSelectedDynamicsObjectFromControls() {
   const object = selectedDynamicsObject();
   if (!object) return;
+  let parsed;
+  try {
+    const theta0 = Number(els.dynamicsTheta0.value || 0);
+    const omega0 = Number(els.dynamicsOmega0.value || 0);
+    if (!Number.isFinite(theta0) || !Number.isFinite(omega0)) {
+      throw new Error("初始角度和角速度必须是有限数值。");
+    }
+    parsed = {
+      mass: Math.max(dynamicsValue(els.dynamicsMass, "kg"), 1e-9),
+      density: Math.max(dynamicsValue(els.dynamicsDensity, "kg/m^3"), 0),
+      charge: dynamicsValue(els.dynamicsCharge, "C"),
+      sizeA: Math.max(Math.abs(dynamicsValue(els.dynamicsSizeA, "m")), 1e-6),
+      sizeB: Math.max(Math.abs(dynamicsValue(els.dynamicsSizeB, "m")), 1e-6),
+      sizeC: Math.max(Math.abs(dynamicsValue(els.dynamicsSizeC, "m")), 1e-6),
+      materialE: Math.max(dynamicsValue(els.dynamicsMaterialE, "Pa"), 0),
+      rigid: els.dynamicsRigidToggle.checked,
+      theta0,
+      omega0,
+      equation: els.dynamicsShapeEquation.value.trim(),
+      x: dynamicsValue(els.dynamicsX0, "m"),
+      y: dynamicsValue(els.dynamicsY0, "m"),
+      vx0: dynamicsValue(els.dynamicsVx0, "m/s"),
+      vy0: dynamicsValue(els.dynamicsVy0, "m/s"),
+    };
+  } catch (error) {
+    showDynamicsToast(String(error.message || error), 3200);
+    syncDynamicsObjectControls(object);
+    return;
+  }
   recordDynamicsHistory();
-  object.mass = Math.max(dynamicsValue(els.dynamicsMass, "kg"), 1e-9);
-  object.density = Math.max(dynamicsValue(els.dynamicsDensity, "kg/m^3"), 0);
-  object.charge = dynamicsValue(els.dynamicsCharge, "C");
-  object.sizeA = Math.max(Math.abs(dynamicsValue(els.dynamicsSizeA, "m")), 1e-6);
-  object.sizeB = Math.max(Math.abs(dynamicsValue(els.dynamicsSizeB, "m")), 1e-6);
-  object.sizeC = Math.max(Math.abs(dynamicsValue(els.dynamicsSizeC, "m")), 1e-6);
-  object.materialE = Math.max(dynamicsValue(els.dynamicsMaterialE, "Pa"), 0);
-  object.rigid = els.dynamicsRigidToggle.checked;
-  object.theta0 = Number(els.dynamicsTheta0.value || 0);
-  object.omega0 = Number(els.dynamicsOmega0.value || 0);
+  const wasRigid = Boolean(object.rigid);
+  const isTrackConstrained = (state.dynamics.constraints || []).some((c) => String(c.bodyId) === String(object.id));
+  Object.assign(object, parsed);
   object.collisionRadius = object.sizeB;
+  const preserveDisabledContact =
+    isTrackConstrained && object.contact?.enabled === false && wasRigid === object.rigid;
   object.contact = {
     ...(object.contact || {}),
-    enabled: object.rigid && ["particle", "circle"].includes(object.kind),
+    enabled: preserveDisabledContact ? false : object.rigid && ["particle", "circle"].includes(object.kind),
     restitution: Number(object.contact?.restitution ?? 0.8),
     staticFriction: Number(object.contact?.staticFriction ?? 0.5),
     dynamicFriction: Number(object.contact?.dynamicFriction ?? 0.3),
     damping: Number(object.contact?.damping ?? 0),
   };
-  if (object.rigid) state.dynamics.model = "coupled-rigid-body2d";
-  object.equation = els.dynamicsShapeEquation.value.trim();
-  object.x = dynamicsValue(els.dynamicsX0, "m");
-  object.y = dynamicsValue(els.dynamicsY0, "m");
-  object.vx0 = dynamicsValue(els.dynamicsVx0, "m/s");
-  object.vy0 = dynamicsValue(els.dynamicsVy0, "m/s");
+  syncDynamicsWorldModel();
   state.dynamics.object = object;
   state.dynamics.result = null;
   cancelDynamicsAnimation();
@@ -3008,6 +3287,7 @@ function deleteDynamicsObject(id) {
     state.dynamics.object = state.dynamics.objects[0] || null;
     syncDynamicsObjectControls(state.dynamics.object);
   }
+  syncDynamicsWorldModel();
   state.dynamics.result = null;
   renderDynamicsResult();
   renderDynamicsSceneLists();
@@ -3021,6 +3301,7 @@ function deleteDynamicsField(id) {
   cancelDynamicsAnimation();
   state.dynamics.fields = state.dynamics.fields.filter((field) => field.id !== id);
   state.dynamics.field = state.dynamics.fields[state.dynamics.fields.length - 1] || null;
+  syncDynamicsWorldModel();
   state.dynamics.result = null;
   renderDynamicsResult();
   updateDynamicsFieldStatus();
@@ -3034,6 +3315,7 @@ function deleteDynamicsForce(id) {
   recordDynamicsHistory();
   cancelDynamicsAnimation();
   state.dynamics.forces = state.dynamics.forces.filter((force) => force.id !== id);
+  syncDynamicsWorldModel();
   state.dynamics.result = null;
   renderDynamicsResult();
   renderDynamicsSceneLists();
@@ -3047,6 +3329,7 @@ function deleteDynamicsTrack(id) {
   cancelDynamicsAnimation();
   state.dynamics.tracks = state.dynamics.tracks.filter((track) => track.id !== id);
   state.dynamics.constraints = (state.dynamics.constraints || []).filter((constraint) => constraint.trackId !== id);
+  syncDynamicsWorldModel();
   state.dynamics.result = null;
   renderDynamicsResult();
   renderDynamicsSceneLists();
@@ -3127,9 +3410,13 @@ function renderDynamicsSceneLists() {
       const target = dynamicsObjectById(force.targetId);
       const type = force.type === "impulse" ? "瞬时" : "持续";
       const unit = force.type === "impulse" ? "N·s" : "N";
+      const magnitude =
+        force.magnitude !== undefined && force.magnitude !== null
+          ? Number(force.magnitude)
+          : Math.hypot(Number(force.x || 0), Number(force.y || 0));
       return createDynamicsSceneRow({
         id: force.id,
-        text: `${type} · ${target?.name || force.targetId} · ${formatNumber(force.magnitude)} ${unit}`,
+        text: `${type} · ${target?.name || force.targetId} · ${formatNumber(magnitude)} ${unit}`,
         color: force.type === "impulse" ? "#8b5fc7" : "#e06c3b",
         kind: "force",
       });
@@ -3192,26 +3479,51 @@ function saveDynamicsProject() {
 function importDynamicsProject(rawProject) {
   cancelDynamicsFieldPlacement({ silent: true });
   const project = DynamicsController.loadProject(rawProject);
+  const constrainedIds = new Set((project.constraints || []).map((c) => String(c.bodyId)));
   const nextObjects = project.objects.map((raw, index) => {
     const object = DynamicsCore.normalizeObject(raw);
+    const objectId = String(raw.id || `D${index + 1}`);
+    const isRigid = Boolean(
+      raw.rigid ||
+        raw.dynamicsModel === "rigid-body2d" ||
+        raw.contact?.enabled === true ||
+        (project.model === "coupled-rigid-body2d" && !constrainedIds.has(objectId) && raw.contact?.enabled !== false)
+    );
+    const linearDamping = raw.linearDamping ?? raw.damping?.linear;
+    const angularDamping = raw.angularDamping ?? raw.damping?.angular;
+    const bodyType = raw.bodyType ?? raw.motionType;
     return {
       ...object,
-      id: String(raw.id || `D${index + 1}`),
+      id: objectId,
       name: String(raw.name || `${dynamicsKindLabel(object.kind)} D${index + 1}`),
       dynamicsModel: String(raw.dynamicsModel || object.dynamicsModel || "particle2d"),
       density: Number(raw.massProperties?.density ?? raw.density ?? 0),
-      rigid: Boolean(raw.rigid || raw.dynamicsModel === "rigid-body2d" || project.model === "coupled-rigid-body2d"),
+      rigid: isRigid,
       theta0: Number(raw.initialState?.theta ?? raw.theta0 ?? raw.angle ?? 0),
       omega0: Number(raw.initialState?.omega ?? raw.omega0 ?? raw.angularVelocity ?? 0),
       inertia: raw.massProperties?.inertia ?? raw.inertia,
       centerOfMass: raw.massProperties?.centerOfMass ?? raw.centerOfMass,
       collisionRadius: raw.geometry?.collisionRadius ?? raw.collisionRadius,
       contact: raw.contact ? JSON.parse(JSON.stringify(raw.contact)) : undefined,
+      ...(linearDamping !== undefined ? { linearDamping: Number(linearDamping) } : {}),
+      ...(angularDamping !== undefined ? { angularDamping: Number(angularDamping) } : {}),
+      ...(bodyType !== undefined ? { bodyType: String(bodyType) } : {}),
       path: Array.isArray(object.path) ? object.path.map((point) => ({ x: Number(point.x), y: Number(point.y) })) : null,
     };
   });
   const nextFields = JSON.parse(JSON.stringify(project.fields));
-  const nextForces = JSON.parse(JSON.stringify(project.forces));
+  const nextForces = JSON.parse(JSON.stringify(project.forces)).map((force) => {
+    const fx = Number(force.x || 0);
+    const fy = Number(force.y || 0);
+    const mag = force.magnitude !== undefined && force.magnitude !== null ? Number(force.magnitude) : Math.hypot(fx, fy);
+    const ang =
+      force.angle !== undefined && force.angle !== null
+        ? Number(force.angle)
+        : mag > 1e-12
+          ? Math.atan2(fy, fx) * (180 / Math.PI)
+          : 0;
+    return { ...force, magnitude: mag, angle: ang };
+  });
   const nextGrounds = JSON.parse(JSON.stringify(project.grounds || []));
   const nextTracks = JSON.parse(JSON.stringify(project.tracks || []));
   const nextConstraints = JSON.parse(JSON.stringify(project.constraints || []));
@@ -3221,12 +3533,24 @@ function importDynamicsProject(rawProject) {
   const nextDuration = quantityToText(project.simulation.duration, "s");
   const nextTimeStep = quantityToText(project.simulation.timeStep, "s");
 
+  const hasPriorDynamicsState =
+    state.dynamics.objects.length > 0 ||
+    state.dynamics.fields.length > 0 ||
+    state.dynamics.forces.length > 0 ||
+    (state.dynamics.grounds || []).length > 0 ||
+    (state.dynamics.tracks || []).length > 0;
+  if (hasPriorDynamicsState) {
+    recordDynamicsHistory();
+  }
+  state.dynamics.redoStack = [];
+
   cancelDynamicsAnimation();
   state.dynamics.objects = nextObjects;
   state.dynamics.fields = nextFields;
   state.dynamics.forces = nextForces;
   state.dynamics.model = project.model;
   state.dynamics.grounds = nextGrounds;
+  state.dynamics.savedGrounds = nextGrounds.length ? JSON.parse(JSON.stringify(nextGrounds)) : null;
   state.dynamics.tracks = nextTracks;
   state.dynamics.constraints = nextConstraints;
   state.dynamics.simulationSettings = Object.fromEntries(
@@ -3240,8 +3564,6 @@ function importDynamicsProject(rawProject) {
   state.dynamics.object = nextObjects[0] || null;
   state.dynamics.field = nextFields[nextFields.length - 1] || null;
   state.dynamics.result = null;
-  state.dynamics.undoStack = [];
-  state.dynamics.redoStack = [];
   els.dynamicsDuration.value = nextDuration;
   els.dynamicsTimeStep.value = nextTimeStep;
   syncDynamicsObjectControls(state.dynamics.object);
@@ -3296,8 +3618,8 @@ async function downloadDynamicsReport() {
       }),
     });
     if (!response.ok) {
-      const payload = await response.json();
-      throw new Error(payload.error || "导出失败。");
+      const payload = await readApiJsonOrError(response, "导出失败");
+      throw new Error(translateSolverError(payload?.error || `导出失败（HTTP ${response.status}）。`));
     }
     const blob = await response.blob();
     const link = document.createElement("a");
@@ -3557,6 +3879,7 @@ function commitDynamicsField(field, editingFieldId = null) {
     state.dynamics.fields.push(completed);
   }
   state.dynamics.field = completed;
+  syncDynamicsWorldModel();
   state.dynamics.fieldPlacement = DynamicsFieldPlacement.cancelPlacement();
   state.dynamics.result = null;
   cancelDynamicsAnimation();
@@ -3707,14 +4030,35 @@ function applyDynamicsForce() {
   if (!dynamicsObjectById(targetId)) return;
   const type = els.dynamicsForceType.value;
   const unit = type === "impulse" ? "N*s" : "N";
-  const magnitude = Math.abs(dynamicsValue(els.dynamicsForceMagnitude, unit));
-  const angle = Number(els.dynamicsForceAngle.value || 0);
-  const vector = vectorFromAngle(magnitude, angle);
+  let magnitude;
+  let angle;
+  let start;
+  let duration;
+  let pointX;
+  let pointY;
   const pointFrame = els.dynamicsForcePointFrame.value;
+  try {
+    magnitude = Math.abs(dynamicsValue(els.dynamicsForceMagnitude, unit));
+    angle = Number(els.dynamicsForceAngle.value || 0);
+    if (!Number.isFinite(angle)) throw new Error("作用方向角必须是有限数值。");
+    start = type === "continuous" ? Math.max(0, dynamicsValue(els.dynamicsForceStart, "s")) : 0;
+    duration = type === "continuous" ? Math.max(0, dynamicsValue(els.dynamicsForceDuration, "s")) : 0;
+    pointX = pointFrame === "center" ? 0 : Number(els.dynamicsForcePointX.value || 0);
+    pointY = pointFrame === "center" ? 0 : Number(els.dynamicsForcePointY.value || 0);
+    if (!Number.isFinite(pointX) || !Number.isFinite(pointY)) {
+      throw new Error("作用点坐标必须是有限数值。");
+    }
+  } catch (error) {
+    const message = String(error.message || error);
+    if (els.dynamicsForceMessage) els.dynamicsForceMessage.textContent = message;
+    showDynamicsToast(message, 3200);
+    return;
+  }
+  const vector = vectorFromAngle(magnitude, angle);
   const applicationPoint = {
     frame: pointFrame === "world" ? "world" : "local",
-    x: pointFrame === "center" ? 0 : Number(els.dynamicsForcePointX.value || 0),
-    y: pointFrame === "center" ? 0 : Number(els.dynamicsForcePointY.value || 0),
+    x: pointX,
+    y: pointY,
   };
   recordDynamicsHistory();
   if (pointFrame !== "center") {
@@ -3739,10 +4083,11 @@ function applyDynamicsForce() {
     angle,
     x: vector.x,
     y: vector.y,
-    start: type === "continuous" ? Math.max(0, dynamicsValue(els.dynamicsForceStart, "s")) : 0,
-    duration: type === "continuous" ? Math.max(0, dynamicsValue(els.dynamicsForceDuration, "s")) : 0,
+    start,
+    duration,
     applicationPoint,
   });
+  syncDynamicsWorldModel();
   state.dynamics.result = null;
   els.dynamicsForceDialog.close();
   renderDynamicsResult();
@@ -3758,9 +4103,10 @@ function solveDynamics() {
     return;
   }
   cancelDynamicsAnimation();
-  const duration = dynamicsValue(els.dynamicsDuration, "s");
-  const timeStep = dynamicsValue(els.dynamicsTimeStep, "s");
   try {
+    const duration = dynamicsValue(els.dynamicsDuration, "s");
+    const timeStep = dynamicsValue(els.dynamicsTimeStep, "s");
+    syncDynamicsWorldModel();
     const project = buildDynamicsProject();
     project.simulation.duration = duration;
     project.simulation.timeStep = timeStep;
@@ -4042,9 +4388,18 @@ function drawDynamicsObject(point, result) {
   const model = result ? dynamicsObjectById(result.objectId) : dynamicsObjectById(point.id) || point;
   const kind = result?.buildKind || model?.kind || els.dynamicsBuildKind.value;
   const screen = dynamicsToScreen(point);
-  const sizeA = Math.max(16, Math.min(120, (result?.sizeA || model?.sizeA || 1) * state.dynamics.scale));
-  const rawSizeB = (result?.sizeB || model?.sizeB || 0.2) * state.dynamics.scale;
-  const sizeB = Math.max(kind === "particle" ? 4 : 10, Math.min(kind === "particle" ? 40 : 90, rawSizeB));
+  const sizeA = Math.max(4, (result?.sizeA || model?.sizeA || 1) * state.dynamics.scale);
+  const hasPhysicalRadius =
+    kind === "circle" ||
+    kind === "ring" ||
+    Boolean(model?.contact?.enabled || (result && result.dynamicsModel !== "particle2d" && result?.collisionRadius > 0));
+  const worldRadius = hasPhysicalRadius
+    ? Number(result?.collisionRadius ?? model?.collisionRadius ?? result?.sizeB ?? model?.sizeB ?? 0.2)
+    : Number(result?.sizeB ?? model?.sizeB ?? 0.2);
+  const rawSizeB = worldRadius * state.dynamics.scale;
+  const sizeB = hasPhysicalRadius
+    ? Math.max(2, rawSizeB)
+    : Math.max(kind === "particle" ? 4 : 6, Math.min(kind === "particle" ? 40 : 120, rawSizeB));
   const bodyAngle = Number(point.angle ?? point.theta ?? model?.theta0 ?? 0);
   const objectIndex = Math.max(0, state.dynamics.objects.findIndex((object) => object.id === model?.id));
   const color = dynamicsObjectColor(objectIndex);
@@ -4053,11 +4408,18 @@ function drawDynamicsObject(point, result) {
   dynamicsCtx.fillStyle = `${color}${document.body.classList.contains("dark-theme") ? "3d" : "26"}`;
   dynamicsCtx.lineWidth = model?.id === state.dynamics.selectedObjectId ? 3 : 2;
   if (kind === "custom" && model?.path?.length > 1) {
-    const dx = point.x - model.x;
-    const dy = point.y - model.y;
+    const deltaAngle = bodyAngle - Number(model.theta0 || 0);
+    const cosA = Math.cos(deltaAngle);
+    const sinA = Math.sin(deltaAngle);
     dynamicsCtx.beginPath();
     model.path.forEach((pathPoint, index) => {
-      const pathScreen = dynamicsToScreen({ x: pathPoint.x + dx, y: pathPoint.y + dy });
+      const rx = pathPoint.x - model.x;
+      const ry = pathPoint.y - model.y;
+      const worldVertex = {
+        x: point.x + cosA * rx - sinA * ry,
+        y: point.y + sinA * rx + cosA * ry,
+      };
+      const pathScreen = dynamicsToScreen(worldVertex);
       if (index === 0) dynamicsCtx.moveTo(pathScreen.x, pathScreen.y);
       else dynamicsCtx.lineTo(pathScreen.x, pathScreen.y);
     });
@@ -4296,9 +4658,16 @@ function beginDynamicsObjectPlacement() {
 
 function placeDynamicsObject(world) {
   const kind = els.dynamicsBuildKind.value;
-  const object = dynamicsObjectFromControls(kind, world);
+  let object;
+  try {
+    object = dynamicsObjectFromControls(kind, world);
+  } catch (error) {
+    showDynamicsToast(String(error.message || error), 3200);
+    return;
+  }
   recordDynamicsHistory();
   state.dynamics.objects.push(object);
+  syncDynamicsWorldModel();
   state.dynamics.object = object;
   state.dynamics.selectedObjectId = object.id;
   state.dynamics.placementMode = false;
@@ -4323,9 +4692,18 @@ function finishDynamicsPaintedObject(path) {
   const center = path.reduce((sum, point) => ({ x: sum.x + point.x, y: sum.y + point.y }), { x: 0, y: 0 });
   center.x /= path.length;
   center.y /= path.length;
-  const object = dynamicsObjectFromControls("custom", center, [...path]);
+  let object;
+  try {
+    object = dynamicsObjectFromControls("custom", center, [...path]);
+  } catch (error) {
+    state.dynamics.paintPath = [];
+    showDynamicsToast(String(error.message || error), 3200);
+    drawDynamicsScene();
+    return;
+  }
   recordDynamicsHistory();
   state.dynamics.objects.push(object);
+  syncDynamicsWorldModel();
   state.dynamics.object = object;
   state.dynamics.selectedObjectId = object.id;
   state.dynamics.paintPath = [];
@@ -4388,6 +4766,7 @@ function clearDynamicsModel() {
   state.dynamics.forces = [];
   state.dynamics.model = "independent-particle2d";
   state.dynamics.grounds = [];
+  state.dynamics.savedGrounds = null;
   state.dynamics.tracks = [];
   state.dynamics.constraints = [];
   state.dynamics.simulationSettings = {};
@@ -5340,7 +5719,7 @@ function drawDiagrams() {
     showStressStrain = true;
   } else {
     specs = selectedDiagramSpecs();
-    showStressStrain = els.stressStrainToggle.checked || state.solveOptions.includes("stress_strain");
+    showStressStrain = Boolean(els.stressStrainToggle.checked);
   }
 
   const chartCount = specs.length + (showStressStrain ? 1 : 0);
@@ -5399,16 +5778,31 @@ function drawSingleDiagram(spec, top, height) {
   dctx.lineWidth = 1;
   dctx.strokeRect(8.5, Math.round(top) + 0.5, width - 17, Math.round(height));
 
-  // Translucent area fill between curve and zero baseline
-  dctx.beginPath();
-  dctx.moveTo(toX(data[0].x), y0);
-  data.forEach((point) => {
-    dctx.lineTo(toX(point.x), toY(point.value));
-  });
-  dctx.lineTo(toX(data[data.length - 1].x), y0);
-  dctx.closePath();
+  // Group points by element segment so unrelated members are not connected diagonally
+  const segments = [];
+  for (const point of data) {
+    const key = point.element || "__default";
+    const lastSeg = segments[segments.length - 1];
+    if (!lastSeg || lastSeg.element !== key) {
+      segments.push({ element: key, points: [point] });
+    } else {
+      lastSeg.points.push(point);
+    }
+  }
+
+  // Translucent area fill between each member curve and zero baseline
   dctx.fillStyle = hexToAlpha(spec.color, document.body.classList.contains("dark-theme") ? 0.16 : 0.14);
-  dctx.fill();
+  for (const seg of segments) {
+    if (!seg.points.length) continue;
+    dctx.beginPath();
+    dctx.moveTo(toX(seg.points[0].x), y0);
+    seg.points.forEach((point) => {
+      dctx.lineTo(toX(point.x), toY(point.value));
+    });
+    dctx.lineTo(toX(seg.points[seg.points.length - 1].x), y0);
+    dctx.closePath();
+    dctx.fill();
+  }
 
   // Subtle vertical ordinate ribs
   dctx.strokeStyle = hexToAlpha(spec.color, 0.3);
@@ -5420,6 +5814,27 @@ function drawSingleDiagram(spec, top, height) {
     lineD({ x, y: y0 }, { x, y: toY(point.value) });
   }
 
+  // Member boundary dividers & member labels when multiple elements are plotted
+  if (segments.length > 1) {
+    dctx.save();
+    dctx.setLineDash([3, 3]);
+    dctx.strokeStyle = hexToAlpha(cssColor("--muted"), 0.5);
+    dctx.fillStyle = cssColor("--muted");
+    dctx.font = `10px ${CANVAS_MONO_FONT}`;
+    segments.forEach((seg, idx) => {
+      if (idx > 0) {
+        const bx = Math.round(toX(seg.points[0].x)) + 0.5;
+        lineD({ x: bx, y: yAxisTop }, { x: bx, y: bottom });
+      }
+      const midX = toX((seg.points[0].x + seg.points[seg.points.length - 1].x) / 2);
+      if (seg.element !== "__default") {
+        const lw = dctx.measureText(seg.element).width;
+        dctx.fillText(seg.element, midX - lw / 2, bottom + 10);
+      }
+    });
+    dctx.restore();
+  }
+
   // Zero axis and vertical y-axis
   dctx.strokeStyle = cssColor("--line-strong");
   dctx.lineWidth = 1.1;
@@ -5428,14 +5843,16 @@ function drawSingleDiagram(spec, top, height) {
   drawAxisArrowD({ x: right, y: y0 }, "x");
   drawAxisArrowD({ x: left, y: yAxisTop }, "y");
 
-  // Main diagram curve
+  // Main diagram curve (segmented per member)
   dctx.beginPath();
-  data.forEach((point, index) => {
-    const x = toX(point.x);
-    const y = toY(point.value);
-    if (index === 0) dctx.moveTo(x, y);
-    else dctx.lineTo(x, y);
-  });
+  for (const seg of segments) {
+    seg.points.forEach((point, index) => {
+      const x = toX(point.x);
+      const y = toY(point.value);
+      if (index === 0) dctx.moveTo(x, y);
+      else dctx.lineTo(x, y);
+    });
+  }
   dctx.strokeStyle = spec.color;
   dctx.lineWidth = 2;
   dctx.stroke();
@@ -5497,7 +5914,7 @@ function chartData(component) {
     if (!rows.length) continue;
     const elementLength = rows[rows.length - 1].x || elementLengthFromModel(element);
     for (const row of rows) {
-      data.push({ x: offset + row.x, value: (row[component] || 0) / 1000 });
+      data.push({ x: offset + row.x, value: (row[component] || 0) / 1000, element: element.id });
     }
     offset += elementLength;
   }
@@ -5505,10 +5922,7 @@ function chartData(component) {
 }
 
 function elementLengthFromModel(element) {
-  const nodeI = getNode(element.node_i);
-  const nodeJ = getNode(element.node_j);
-  if (!nodeI || !nodeJ) return 1;
-  return Math.hypot(nodeJ.x - nodeI.x, nodeJ.y - nodeI.y) || 1;
+  return elementArcLength(element) || 1;
 }
 
 function drawStressStrainDiagram(top, height) {
@@ -6006,7 +6420,10 @@ function applyTheme(theme, persist = true) {
   document.body.classList.toggle("dark-theme", dark);
   const label = dark ? "磨砂白" : "墨黑";
   for (const btn of [els.welcomeThemeButton, els.themeButton, els.dynamicsThemeButton]) {
-    if (btn) btn.textContent = label;
+    if (!btn) continue;
+    const labelSpan = btn.querySelector("span");
+    if (labelSpan) labelSpan.textContent = label;
+    else btn.textContent = label;
   }
   if (persist) {
     try {
@@ -6112,9 +6529,22 @@ if (els.copyResultButton) {
 els.loadModeRadios.forEach((radio) => radio.addEventListener("change", syncLoadPanels));
 els.loadDirectionButtons.forEach((button) => button.addEventListener("click", () => setLoadDirection(button.dataset.loadDirection)));
 els.applyLoadToSelectionButton.addEventListener("click", () => {
-  mutate(() => applyCurrentLoad());
-  els.loadDialog.close();
+  if (mutate(() => applyCurrentLoad()) !== false) {
+    els.loadDialog.close();
+  }
 });
+if (els.staticLoadList) {
+  els.staticLoadList.addEventListener("click", (event) => {
+    const row = event.target.closest(".dynamics-scene-row");
+    if (!row) return;
+    const { id } = row.dataset;
+    if (event.target.closest("button[data-delete]")) {
+      deleteStaticLoadByKey(id);
+      return;
+    }
+    selectStaticLoadTargetByKey(id);
+  });
+}
 els.fileInput.addEventListener("change", async () => {
   const file = els.fileInput.files && els.fileInput.files[0];
   if (!file) return;
@@ -6236,16 +6666,23 @@ if (els.dynamicsGroundToggle) {
     recordDynamicsHistory();
     if (els.dynamicsGroundToggle.checked) {
       state.dynamics.model = "coupled-rigid-body2d";
-      state.dynamics.grounds = [
-        {
-          id: "G1",
-          normal: { x: 0, y: 1 },
-          offset: 0,
-          contact: { restitution: 0.5, staticFriction: 0.6, dynamicFriction: 0.4, damping: 0 },
-        },
-      ];
+      state.dynamics.grounds =
+        Array.isArray(state.dynamics.savedGrounds) && state.dynamics.savedGrounds.length
+          ? JSON.parse(JSON.stringify(state.dynamics.savedGrounds))
+          : [
+              {
+                id: "G1",
+                normal: { x: 0, y: 1 },
+                offset: 0,
+                contact: { restitution: 0.5, staticFriction: 0.6, dynamicFriction: 0.4, damping: 0 },
+              },
+            ];
     } else {
+      if (Array.isArray(state.dynamics.grounds) && state.dynamics.grounds.length) {
+        state.dynamics.savedGrounds = JSON.parse(JSON.stringify(state.dynamics.grounds));
+      }
       state.dynamics.grounds = [];
+      syncDynamicsWorldModel();
     }
     state.dynamics.result = null;
     cancelDynamicsAnimation();
@@ -6403,6 +6840,45 @@ if (dynamicsCanvas) {
   });
 }
 
+for (const [control, expectedUnit] of [
+  [els.materialE, "Pa"],
+  [els.sectionA, "m^2"],
+  [els.sectionI, "m^4"],
+  [els.solverBackend, null],
+]) {
+  if (!control) continue;
+  let lastValid = control.value;
+  control.addEventListener("focus", () => {
+    lastValid = control.value;
+  });
+  control.addEventListener("change", () => {
+    if (control.value === lastValid) return;
+    if (expectedUnit) {
+      try {
+        const parsed = quantityToNumber(control.value, expectedUnit);
+        if (!(parsed > 0)) throw new Error("截面与材料参数必须大于 0。");
+      } catch (error) {
+        showToast(String(error.message || error));
+        control.value = lastValid;
+        return;
+      }
+    }
+    const nextValue = control.value;
+    control.value = lastValid;
+    const before = snapshot();
+    control.value = nextValue;
+    lastValid = nextValue;
+    state.undoStack.push(before);
+    if (state.undoStack.length > 100) state.undoStack.shift();
+    state.redoStack = [];
+    state.result = null;
+    els.resultText.textContent = "暂无结果";
+    renderStructuredResult(null, null, "whole");
+    syncUi();
+    draw();
+  });
+}
+
 for (const control of [
   els.gridToggle,
   els.snapToggle,
@@ -6434,8 +6910,14 @@ document.addEventListener("keydown", (event) => {
   if (isTextEditingEvent(event)) return;
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
     event.preventDefault();
-    if (state.activeModule === "dynamics") undoDynamics();
-    else undo();
+    if (event.shiftKey) {
+      if (state.activeModule === "dynamics") redoDynamics();
+      else redo();
+    } else if (state.activeModule === "dynamics") {
+      undoDynamics();
+    } else {
+      undo();
+    }
     return;
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "y") {

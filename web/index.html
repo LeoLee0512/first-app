@@ -417,6 +417,14 @@
               </section>
 
               <section class="panel">
+                <div class="dynamics-list-head">
+                  <h2>当前荷载</h2>
+                  <span id="staticLoadListCount">0</span>
+                </div>
+                <div id="staticLoadList" class="dynamics-scene-list"></div>
+              </section>
+
+              <section class="panel">
                 <h2>模型与截面默认参数</h2>
                 <label class="wide-field">
                   <span>求解器</span>
@@ -1057,7 +1065,7 @@
             <label><input type="radio" name="loadMode" value="concentrated" checked>集中力</label>
             <label><input type="radio" name="loadMode" value="point_moment">集中力偶</label>
             <label><input type="radio" name="loadMode" value="distributed">分布力</label>
-            <label title="一致荷载向量开发中"><input type="radio" name="loadMode" value="distributed_moment" disabled>均布力偶（开发中）</label>
+            <label title="施加沿杆长均匀分布的力偶荷载"><input type="radio" name="loadMode" value="distributed_moment">均布力偶</label>
           </div>
 
           <section id="concentratedLoadPanel" class="modal-section">
