@@ -1,0 +1,113 @@
+name: Release v1.6.0
+on:
+  push:
+    branches: [main]
+    paths: ['RELEASE_NOTES_v1.6.0.md', '.github/workflows/release-v1.6.0.yml']
+permissions:
+  contents: read
+concurrency:
+  group: release-v1.6.0
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      # Disposable credentials for the isolated CI database.
+      POSTGRES_PASSWORD: local-ci-cluster-admin
+      CMS_DB_PASSWORD: local-ci-web-password
+      CMS_AUTH_SECRET: local-ci-test-secret-only-0123456789abcdef
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests
+        env:
+          PYTHONPATH: src
+      - run: node --test tests/*.test.js
+      - name: Verify application role on fresh and existing CMS databases
+        env:
+          PYTHONPATH: src
+        run: |
+          set -eu
+          docker compose up -d --wait db
+          export PGHOST=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose ps -q db)")
+          export PGDATABASE=cms
+          migrate() { python -c "from mechanics_mvp.database import Database; Database('postgresql://').migrate()"; }
+          # Reproduce v1.5.1 ownership and retain an existing application row.
+          PGUSER=cms PGPASSWORD="$POSTGRES_PASSWORD" migrate
+          docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U cms -d cms -c "UPDATE roles SET description='v151-upgrade-sentinel' WHERE name='free'"
+          for scenario in upgrade fresh; do
+            export scenario
+            if [ "$scenario" = fresh ]; then
+              # Only this disposable CI project owns the volume.
+              docker compose down -v
+              docker compose up -d --wait db
+              export PGHOST=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose ps -q db)")
+            fi
+            docker compose run --rm --no-deps -T db-setup
+            PGUSER=cms_app PGPASSWORD="$CMS_DB_PASSWORD" migrate
+            PGUSER=cms_app PGPASSWORD="$CMS_DB_PASSWORD" python - <<'PY'
+          import os, psycopg
+          with psycopg.connect('') as c:
+              row = c.execute("SELECT current_user, rolsuper, rolcreatedb, rolcreaterole FROM pg_roles WHERE rolname=current_user").fetchone()
+              assert row == ('cms_app', False, False, False), row
+              assert c.execute("SELECT count(*) FROM roles WHERE name='free'").fetchone() == (1,)
+              if os.environ["scenario"] == "upgrade":
+                  assert c.execute("SELECT description FROM roles WHERE name='free'").fetchone() == ("v151-upgrade-sentinel",)
+              assert c.execute("SELECT tableowner FROM pg_tables WHERE schemaname='public' AND tablename='users'").fetchone() == ('cms_app',)
+          PY
+          done
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Publish the verified commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          grep -Fx '__version__ = "1.6.0"' src/mechanics_mvp/version.py
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          if git rev-parse -q --verify refs/tags/v1.6.0 >/dev/null; then
+            test "$(git rev-list -n1 v1.6.0)" = "$GITHUB_SHA"
+          else
+            git tag v1.6.0 "$GITHUB_SHA"
+            git push origin refs/tags/v1.6.0
+          fi
+          if ! gh release view v1.6.0 >/dev/null 2>&1; then
+            gh release create v1.6.0 --verify-tag --title 'Computational Mechanics Solver v1.6.0' --notes-file RELEASE_NOTES_v1.6.0.md
+          fi
+          gh release view v1.6.0 --json url,isDraft
+      - name: Remove only reviewed, unchanged, fully merged branches
+        run: |
+          set -eu
+          while read -r branch reviewed; do
+            ref="refs/heads/$branch"
+            current=$(git ls-remote origin "$ref" | cut -f1)
+            if [ "$current" != "$reviewed" ]; then
+              echo "Kept changed or absent branch $branch"; continue
+            fi
+            git merge-base --is-ancestor "$reviewed" "$GITHUB_SHA"
+            git push --force-with-lease="$ref:$reviewed" origin ":$ref"
+          done <<'BRANCHES'
+          chore/v1.5.0-release-cleanup eab78bff5b6634248600ec6f5b82954f37f9d91e
+          claude/vigilant-fermat-srsav3 c5dac9791ef85e46a7b26869092a410e77a46c38
+          docs/v1.3.2-manual-rewrite 88027e400f3ad820d42a3a8708b7178b7ea6f97e
+          feature/v1.3-p0-checkpoint 93667c2c68eab94ef7913bf2a496560297cb4e55
+          feature/v1.4-auth-commercial-ui 214106650e8bcbca967b253f07b7529a4d059003
+          feature/v1.5-dynamics-physics 8012e6c67474f799825d7d3730df88e1fc41ae6e
+          release/v1.3.2-beta.1 88fdade640127abe4fb75556579ba7b7c89b21a0
+          release/v1.5.0-alpha.1 8a256c8a25b128f1e460fc6f7161d0c286c0a28c
+          release/v1.5.0-beta.1 5a80f8cef4f63b3662abfafef9db06408acf9383
+          BRANCHES

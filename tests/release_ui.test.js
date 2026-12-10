@@ -18,21 +18,21 @@ function check(callback) {
 }
 
 check(() => {
-  assert.match(html, /<title>Computational Mechanics Solver v1\.5\.1<\/title>/);
-  assert.match(html, /id="releaseVersion"[^>]*>v1\.5\.1</);
+  assert.match(html, /<title>Computational Mechanics Solver v1\.6\.0<\/title>/);
+  assert.match(html, /id="releaseVersion"[^>]*>v1\.6\.0</);
   assert.doesNotMatch(css, /@keyframes\s+rainbowFlow/);
   assert.doesNotMatch(css, /@keyframes\s+atomOrbit/);
 });
 
 check(() => {
   assert.match(html, /id="announcementButton"/);
-  assert.match(html, /aria-label="查看 v1\.5\.1 更新公告"/);
+  assert.match(html, /aria-label="查看 v1\.6\.0 更新公告"/);
   assert.match(html, /aria-controls="announcementDialog"/);
 });
 
 check(() => {
   assert.match(html, /id="announcementDialog"[^>]*aria-labelledby="announcementTitle"/);
-  assert.match(html, /Computational Mechanics Solver v1\.5\.1 更新公告/);
+  assert.match(html, /Computational Mechanics Solver v1\.6\.0 更新公告/);
   assert.match(html, /同步二维动力学世界/);
   assert.match(html, /圆—圆、圆—地面接触/);
   assert.match(html, /受控 AST 与白名单求值/);

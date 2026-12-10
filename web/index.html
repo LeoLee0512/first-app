@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Computational Mechanics Solver v1.5.1</title>
+    <title>Computational Mechanics Solver v1.6.0</title>
     <link rel="icon" href="/static/brand-avatar.png" type="image/png">
     <link rel="stylesheet" href="/static/app.css">
   </head>
@@ -25,7 +25,7 @@
             id="announcementButton"
             class="ghost-button announcement-trigger"
             type="button"
-            aria-label="查看 v1.5.1 更新公告"
+            aria-label="查看 v1.6.0 更新公告"
             aria-haspopup="dialog"
             aria-controls="announcementDialog"
           >
@@ -50,7 +50,7 @@
         <div class="welcome-grid">
           <div class="welcome-intro">
             <div class="welcome-kicker-row">
-              <span id="releaseVersion" class="version-badge">v1.5.1</span>
+              <span id="releaseVersion" class="version-badge">v1.6.0</span>
               <span class="welcome-kicker-text">NUMERICAL MECHANICS WORKBENCH</span>
             </div>
             <h1 class="welcome-title">
@@ -187,7 +187,7 @@
       <footer class="welcome-footer">
         <p class="local-profile-note">账户由服务器安全保存；密码仅以不可逆哈希形式存储。</p>
         <p class="welcome-contact">
-          反馈与错误报告：620026600@qq.com · 202402040108@stu.bucea.edu.cn
+          反馈与错误报告：<a href="https://github.com/LeoLee0512/first-app/issues">在 GitHub 提交问题</a>
           <span class="footer-sep" aria-hidden="true">|</span>
           <a href="/static/terms.html" target="_blank" rel="noopener">用户协议</a>
           <span class="footer-sep" aria-hidden="true">·</span>
@@ -779,11 +779,15 @@
         <header class="modal-header">
           <div>
             <p class="announcement-kicker">Leo Li<sup>+</sup> Studio Release Notes</p>
-            <h2 id="announcementTitle">Computational Mechanics Solver v1.5.1 更新公告</h2>
+            <h2 id="announcementTitle">Computational Mechanics Solver v1.6.0 更新公告</h2>
           </div>
           <button id="announcementCloseButton" value="close" class="icon-button" aria-label="关闭更新公告">×</button>
         </header>
         <div class="modal-body announcement-body">
+          <section>
+            <h3>v1.6.0 静力学修正</h3>
+            <p>折线杆件保留多项式荷载，计算书逐段列出分布荷载。二维编辑器会拒绝三维工程，避免另存时丢失面外数据。</p>
+          </section>
           <section>
             <h3>同步二维动力学世界</h3>
             <p>支持真实平动与转动状态，并将需要接触求解的对象纳入同一二维物理世界。</p>
@@ -814,7 +818,7 @@
           </section>
           <section>
             <h3>说明书与版本说明</h3>
-            <p>当前应用版本为 v1.5.1。《Computational Mechanics Solver v1.5.1 用户与技术说明书》已同步更新，涵盖新版极简双主题工作台、静力学斜支座与端铰、二维刚体碰撞、约束轨道滚动、受控 AST 变化场及实机算例核对。</p>
+            <p>当前应用版本为 v1.6.0。《Computational Mechanics Solver v1.5.1 用户与技术说明书》为上一版手册，涵盖新版极简双主题工作台、静力学斜支座与端铰、二维刚体碰撞、约束轨道滚动、受控 AST 变化场及实机算例核对。</p>
           </section>
           <aside class="announcement-limitations" aria-label="当前限制">
             <strong>当前限制与适用范围</strong>

@@ -1,6 +1,6 @@
 # Computational Mechanics Solver
 
-当前版本：**v1.5.1**
+当前版本：**v1.6.0** · [本版改动与升级说明](RELEASE_NOTES_v1.6.0.md)
 
 Computational Mechanics Solver 是一个带浏览器建模界面的二维静力学与动力学求解器。Python 服务端负责账户、权限、静力学求解、报告和文件下载；动力学数值核心在浏览器中以纯数值模块运行。
 
