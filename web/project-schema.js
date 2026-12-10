@@ -171,10 +171,32 @@
     project.loads = { ...loads, nodes: migratedNodes, elements: migratedElements };
   }
 
+  function readBoolean(value) {
+    if (typeof value === "boolean") return value;
+    if (typeof value === "string" && /^(true|false)$/i.test(value.trim())) return value.trim().toLowerCase() === "true";
+    throw new Error("约束或端部释放标志必须为 true 或 false。");
+  }
+
+  function restraintNames(raw) {
+    if (raw == null) return [];
+    const names = typeof raw === "string" ? raw.trim().split(/[,\s，、]+/).filter(Boolean)
+      : Array.isArray(raw) ? raw : isPlainObject(raw) ? Object.keys(raw) : null;
+    if (!names || names.some((k) => !["ux", "uy", "uz", "rx", "ry", "rz"].includes(k))) {
+      throw new Error("约束包含未知自由度或格式无效。");
+    }
+    return isPlainObject(raw) ? names.filter((k) => readBoolean(raw[k])) : names;
+  }
+
   function normalizeReleaseFlags(project) {
     if (!Array.isArray(project.elements)) return;
     project.elements = project.elements.map((element) => {
-      if (!isPlainObject(element) || element.type === "frame") return element;
+      if (!isPlainObject(element)) return element;
+      if (element.type === "frame") {
+        for (const key of ["moment_release_i", "moment_release_j"]) {
+          if (key in element) element[key] = readBoolean(element[key]);
+        }
+        return element;
+      }
       return { ...element, moment_release_i: false, moment_release_j: false };
     });
   }
@@ -209,6 +231,25 @@
         });
       }
       migrateLegacyStaticLoads(project);
+    }
+    const spatialError = "二维编辑器无法保留三维工程数据，请使用 frame3d CLI 或 API。";
+    if ([project.solver, project.metadata?.solver].includes("frame3d")) throw new Error(spatialError);
+    if (Array.isArray(project.nodes)) for (const node of project.nodes) {
+      if (!isPlainObject(node)) continue;
+      const planar = restraintNames(node.restraints);
+      if (parseQuantity(node.z ?? 0, "m", "z") !== 0 ||
+          [...planar, ...restraintNames(node.restraints_3d)].some((k) => ["uz", "rx", "ry"].includes(k))) {
+        throw new Error(spatialError);
+      }
+      node.restraints = planar;
+    }
+    for (const group of [project.loads?.nodes, project.loads?.elements]) {
+      if (!Array.isArray(group)) continue;
+      for (const load of group) {
+        if (!isPlainObject(load)) continue;
+        if (load.kind === "uniform_global" || ["fz", "mx", "my"].some((k) =>
+          parseQuantity(load[k] ?? 0, k === "fz" ? "N" : "N*m", k) !== 0)) throw new Error(spatialError);
+      }
     }
     normalizeReleaseFlags(project);
     return project;

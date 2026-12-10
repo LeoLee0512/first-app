@@ -449,6 +449,27 @@ function check(fn) {
   checks += 1;
 }
 
+check(() => {
+  const h = createHarness();
+  const model = JSON.parse(fs.readFileSync(path.join(root, "examples", "cantilever_beam.json"), "utf8"));
+  model.nodes[0].restraints = "ux，uy rz";
+  model.nodes[1].restraints = { uy: " false " };
+  model.elements[0].moment_release_j = "FALSE";
+  h.importProject(model);
+  const prior = JSON.stringify(h.buildEditableProject());
+  const saved = JSON.parse(prior);
+  assert.deepEqual(saved.nodes[0].restraints, ["ux", "uy", "rz"]);
+  assert.deepEqual(saved.nodes[1].restraints, []);
+  assert.equal(saved.elements[0].moment_release_j, false);
+  for (const change of [m => m.solver = "frame3d", m => m.nodes[1].z = 1,
+    m => m.loads.nodes[0].fz = -1000, m => m.nodes[1].restraints_3d = ["uz"]]) {
+    const spatial = JSON.parse(JSON.stringify(model));
+    change(spatial);
+    assert.throws(() => h.importProject(spatial), /frame3d/);
+    assert.equal(JSON.stringify(h.buildEditableProject()), prior);
+  }
+});
+
 // 1. HTML contracts: distributed_moment enabled & staticLoadList present
 check(() => {
   assert.doesNotMatch(html, /value="distributed_moment"[^>]*disabled/);
